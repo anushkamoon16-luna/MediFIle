@@ -46,6 +46,7 @@ export default function SymptomTrackerPage() {
   const [trackers, setTrackers] = useStoredTracker()
   const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().slice(0, 10))
   const [entry, setEntry] = useState<TrackerData>(() => trackers[new Date().toISOString().slice(0, 10)] || emptyTracker)
+  const [saveMessage, setSaveMessage] = useState('')
 
   useEffect(() => setEntry(trackers[selectedDate] || emptyTracker), [selectedDate, trackers])
 
@@ -53,6 +54,12 @@ export default function SymptomTrackerPage() {
     const updated = { ...entry, ...next }
     setEntry(updated)
     setTrackers((current) => ({ ...current, [selectedDate]: updated }))
+    setSaveMessage('')
+  }
+
+  function saveEntry() {
+    setTrackers((current) => ({ ...current, [selectedDate]: entry }))
+    setSaveMessage(`Symptoms saved for ${new Date(`${selectedDate}T12:00:00`).toLocaleDateString()}.`)
   }
 
   function moveMonth(offset: number) {
@@ -107,7 +114,7 @@ export default function SymptomTrackerPage() {
 
       <section className="mt-7"><h2 className="text-lg font-extrabold">Notes</h2><textarea value={entry.notes} onChange={(event) => update({ notes: event.target.value })} placeholder="Add a note for this day..." className="mt-3 h-28 w-full resize-none rounded-xl border border-line bg-white p-4 text-sm outline-none focus:border-accent" /></section>
 
-      <div className="mt-7 flex items-center justify-between rounded-xl border border-line bg-white p-4"><p className="text-sm text-ink/55">Entry saved on this device.</p><button type="button" onClick={() => { setEntry(emptyTracker); setTrackers((current) => ({ ...current, [selectedDate]: emptyTracker })) }} className="inline-flex h-10 items-center gap-2 rounded-lg border border-error px-3 text-sm font-bold text-error"><X size={15} /> Clear day</button></div>
+      <div className="mt-7 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-white p-4"><div><p className="text-sm text-ink/55">Entries are kept on this device.</p>{saveMessage && <p role="status" className="mt-1 text-xs font-bold text-success">{saveMessage}</p>}</div><div className="flex gap-2"><button type="button" onClick={saveEntry} className="h-10 rounded-lg bg-accent-dark px-4 text-sm font-bold text-white">Save symptoms</button><button type="button" onClick={() => { setEntry(emptyTracker); setTrackers((current) => ({ ...current, [selectedDate]: emptyTracker })); setSaveMessage('') }} className="inline-flex h-10 items-center gap-2 rounded-lg border border-error px-3 text-sm font-bold text-error"><X size={15} /> Clear day</button></div></div>
     </div>
   </div>
 }

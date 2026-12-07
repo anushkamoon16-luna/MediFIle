@@ -42,6 +42,7 @@ function App() {
       <Route path="/terms" element={<LandingPage />} />
       <Route path="/app" element={<DashboardPage />} />
       <Route path="/app/records" element={<DashboardPage />} />
+      <Route path="/app/family" element={<DashboardPage />} />
       <Route path="/app/medications" element={<DashboardPage />} />
       <Route path="/app/allergies" element={<DashboardPage />} />
       <Route path="/app/conditions" element={<DashboardPage />} />
