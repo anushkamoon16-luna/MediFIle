@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowLeft, Building2, Eye, EyeOff, HeartPulse, LockKeyhole, Mail, ShieldCheck, Stethoscope, UserRound } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 
@@ -7,10 +7,13 @@ type AuthMode = 'login' | 'register'
 
 export function AuthPage({ mode }: { mode: AuthMode }) {
   const navigate = useNavigate()
+  const location = useLocation()
   const [showPassword, setShowPassword] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const isRegister = mode === 'register'
+  const requestedReturnTo = new URLSearchParams(location.search).get('returnTo')
+  const returnTo = requestedReturnTo?.startsWith('/hospital/invite/') ? requestedReturnTo : null
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -24,13 +27,21 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
     try {
       const auth = await import('@/services/authService')
       if (isRegister) {
-        await auth.signUpWithPassword({
+        const result = await auth.signUpWithPassword({
           name: String(data.get('name')),
           email,
           password,
         })
+        if (returnTo && !result.session) {
+          setError('Account created. Confirm your email, then sign in and open the invitation link again.')
+          return
+        }
       } else {
         await auth.signInWithPassword(email, password)
+        if (returnTo) {
+          navigate(returnTo)
+          return
+        }
         const { data: authData } = await supabase.auth.getUser()
         if (authData.user) {
           const { data: profile } = await supabase
@@ -52,7 +63,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
           }
         }
       }
-      navigate('/app')
+      navigate(returnTo ?? '/app')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Authentication failed')
     } finally {
@@ -132,7 +143,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
               <button disabled={busy} type="submit" className="h-12 w-full rounded-xl bg-accent-dark text-sm font-extrabold text-white shadow-subtle transition hover:bg-[#3E0D30] disabled:cursor-wait disabled:opacity-60">{busy ? 'Please wait...' : isRegister ? 'Create account' : 'Log in'}</button>
             </form>
 
-            <p className="mt-7 text-center text-sm text-ink/55">{isRegister ? 'Already have an account?' : 'New to MediFile?'} <Link to={isRegister ? '/login' : '/register'} className="font-extrabold text-accent-dark hover:underline">{isRegister ? 'Log in' : 'Create account'}</Link></p>
+            <p className="mt-7 text-center text-sm text-ink/55">{isRegister ? 'Already have an account?' : 'New to MediFile?'} <Link to={`${isRegister ? '/login' : '/register'}${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ''}`} className="font-extrabold text-accent-dark hover:underline">{isRegister ? 'Log in' : 'Create account'}</Link></p>
           </div>
         </section>
       </div>

@@ -9,6 +9,9 @@ export type LocalMedicalRecord = {
   status: string
   patientName?: string
   attachment?: LocalFileAttachment
+  filePath?: string | null
+  mimeType?: string | null
+  sizeBytes?: number | null
 }
 
 export const medicalRecordsKey = 'medifile-records'

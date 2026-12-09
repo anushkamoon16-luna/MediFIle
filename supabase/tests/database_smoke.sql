@@ -9,6 +9,18 @@ union all select 'access_permissions', to_regclass('public.access_permissions') 
 union all select 'access_logs', to_regclass('public.access_logs') is not null
 union all select 'symptoms', to_regclass('public.symptoms') is not null;
 
+select 'symptom_entries' as table_name, to_regclass('public.symptom_entries') is not null as exists
+union all select 'hospital_departments', to_regclass('public.hospital_departments') is not null
+union all select 'hospital_staff_invitations', to_regclass('public.hospital_staff_invitations') is not null;
+
+select 'hospital_staff_department' as check_name,
+       exists (
+         select 1 from information_schema.columns
+         where table_schema = 'public'
+           and table_name = 'hospital_staff'
+           and column_name = 'department'
+       ) as passed;
+
 select 'private_medical_records_bucket' as check_name,
        exists(select 1 from storage.buckets where id = 'medical-records' and public = false) as passed;
 

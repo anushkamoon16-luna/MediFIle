@@ -60,7 +60,19 @@ export function readDoctorProfileShareCode() {
 
 export function findDoctorProfileShareCode(code: string) {
   const saved = readDoctorProfileShareCode()
-  return saved?.code === code.trim() ? saved : null
+  return saved?.code === normalizeShareCode(code) ? saved : null
+}
+
+export function normalizeShareCode(value: string) {
+  const trimmed = value.trim()
+  try {
+    const url = new URL(trimmed)
+    const parts = url.pathname.split('/').filter(Boolean)
+    return parts[0] === 'share' ? parts[2] ?? trimmed : trimmed
+  } catch {
+    const match = trimmed.match(/(?:DOC-[A-Z0-9]+)/i)
+    return match?.[0] ?? trimmed
+  }
 }
 
 export function createDoctorProfileShareCode(profile: DoctorProfileSummary) {

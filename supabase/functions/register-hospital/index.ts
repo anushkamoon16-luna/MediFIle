@@ -28,6 +28,11 @@ Deno.serve(async (req) => {
     })
     if (staffError) throw staffError
 
+    const { error: profileError } = await admin.from('profiles')
+      .update({ role: 'hospital_staff' })
+      .eq('id', user.id)
+    if (profileError) throw profileError
+
     return new Response(JSON.stringify({ hospital }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
   } catch (error) {
     return new Response(JSON.stringify({ error: error instanceof Error ? error.message : 'Registration failed' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })

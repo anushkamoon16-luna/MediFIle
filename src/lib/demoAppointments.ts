@@ -1,7 +1,7 @@
 export type AppointmentStatus = 'Pending' | 'Sent' | 'Accepted' | 'Completed' | 'Cancelled' | 'Rejected'
 
 export type DemoAppointment = {
-  id: number
+  id: string | number
   patient: string
   concern: string
   department: string

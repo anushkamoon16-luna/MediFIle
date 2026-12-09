@@ -8,41 +8,58 @@ Deno.serve(async (req) => {
     const { client, user } = await requireUser(req)
     const body = await req.json()
 
-    const { data: staff } = await client
+    const hospitalId = body.hospital_id
+    if (typeof hospitalId !== 'string') throw new Error('Hospital selection is required')
+
+    const { data: staff, error: staffError } = await client
       .from('hospital_staff')
       .select('hospital_id, can_upload_records, is_active')
       .eq('profile_id', user.id)
+      .eq('hospital_id', hospitalId)
       .eq('is_active', true)
       .eq('can_upload_records', true)
       .maybeSingle()
 
+    if (staffError) throw staffError
     if (!staff) throw new Error('Forbidden')
 
-    const { data: permission } = await client
+    const { data: permission, error: permissionError } = await client
       .from('access_permissions')
       .select('id, expires_at, status, categories')
       .eq('hospital_id', staff.hospital_id)
       .eq('patient_profile_id', body.patient_profile_id)
       .eq('status', 'active')
       .gte('expires_at', new Date().toISOString())
+      .contains('categories', [body.category])
+      .limit(1)
       .maybeSingle()
 
+    if (permissionError) throw permissionError
     if (!permission) throw new Error('Active patient permission required')
+    if (!body.title || !body.record_date || !body.category) throw new Error('Record title, category, and date are required')
 
     const admin = createAdminClient()
     const recordId = crypto.randomUUID()
-    const recordPath = `${body.patient_profile_id}/${body.family_member_id || 'self'}/${recordId}.${body.extension || 'pdf'}`
+    let recordPath: string | null = null
+    let binary: Uint8Array | null = null
 
-    const binary = Uint8Array.from(atob(body.file_base64), (character) => character.charCodeAt(0))
-    if (binary.byteLength > 10 * 1024 * 1024) throw new Error('File exceeds 10 MB')
+    if (body.file_base64) {
+      if (!['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(body.mime_type)) {
+        throw new Error('Unsupported file type')
+      }
+      binary = Uint8Array.from(atob(body.file_base64), (character) => character.charCodeAt(0))
+      if (binary.byteLength > 10 * 1024 * 1024) throw new Error('File exceeds 10 MB')
+      const extension = String(body.extension ?? 'pdf').replace(/[^a-zA-Z0-9]/g, '')
+      recordPath = `${body.patient_profile_id}/${recordId}/${crypto.randomUUID()}.${extension}`
 
-    const { error: uploadError } = await admin.storage
-      .from('medical-records')
-      .upload(recordPath, binary, {
-        contentType: body.mime_type,
-        upsert: false,
-      })
-    if (uploadError) throw uploadError
+      const { error: uploadError } = await admin.storage
+        .from('medical-records')
+        .upload(recordPath, binary, {
+          contentType: body.mime_type,
+          upsert: false,
+        })
+      if (uploadError) throw uploadError
+    }
 
     const { data: record, error } = await admin
       .from('medical_records')
@@ -54,8 +71,8 @@ Deno.serve(async (req) => {
         title: body.title,
         description: body.description || null,
         file_path: recordPath,
-        mime_type: body.mime_type,
-        size_bytes: binary.byteLength,
+        mime_type: body.mime_type || null,
+        size_bytes: binary?.byteLength ?? null,
         record_date: body.record_date,
         uploaded_by: user.id,
         uploaded_by_hospital_id: staff.hospital_id,
@@ -65,14 +82,32 @@ Deno.serve(async (req) => {
       .select()
       .single()
 
-    if (error) throw error
+    if (error) {
+      if (recordPath) {
+        const { error: cleanupError } = await admin.storage.from('medical-records').remove([recordPath])
+        if (cleanupError) throw new Error(`Record save failed and uploaded file cleanup failed: ${cleanupError.message}`)
+      }
+      throw error
+    }
 
-    await admin.rpc('log_access', {
-      patient: body.patient_profile_id,
-      record: record.id,
+    const { error: logError } = await admin.from('access_logs').insert({
+      actor_profile_id: user.id,
+      hospital_id: staff.hospital_id,
+      patient_profile_id: body.patient_profile_id,
+      record_id: record.id,
       action: 'hospital_record_uploaded',
-      hospital: staff.hospital_id,
     })
+    if (logError) {
+      const { error: rollbackError } = await admin.from('medical_records').delete().eq('id', record.id)
+      if (rollbackError) {
+        throw new Error(`Access audit failed and record rollback failed: ${rollbackError.message}`)
+      }
+      if (recordPath) {
+        const { error: cleanupError } = await admin.storage.from('medical-records').remove([recordPath])
+        if (cleanupError) throw new Error(`Access audit failed and uploaded file cleanup failed: ${cleanupError.message}`)
+      }
+      throw logError
+    }
 
     return new Response(JSON.stringify({ record }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },

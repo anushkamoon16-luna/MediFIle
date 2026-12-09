@@ -1,15 +1,21 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import {
   Activity, Bell, Building2, CalendarDays, CheckCircle2, Link2,
-  Menu, Pencil, QrCode, Search, ShieldCheck, Upload, Users, UserRound, X,
+  Menu, Pencil, QrCode, Search, ShieldCheck, Users, UserRound, X,
 } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { QrScanner } from '@/components/QrScanner'
-import { demoAppointmentsKey, formatAppointmentDate, formatAppointmentTime, initialDemoAppointments, localDate, type DemoAppointment } from '@/lib/demoAppointments'
-import { doctorHospitalLinksKey, findDoctorProfileShareCode, type DoctorHospitalLink } from '@/lib/doctorProfileSharing'
-import { addLocalMedicalRecord, initialMedicalRecords } from '@/lib/localMedicalRecords'
+import { formatAppointmentDate, formatAppointmentTime, localDate, type DemoAppointment } from '@/lib/demoAppointments'
+import { linkDoctorToHospital } from '@/services/sharingService'
+import type { LocalMedicalRecord } from '@/lib/localMedicalRecords'
 import { addLocalNotification, type LocalNotification } from '@/lib/localNotifications'
+import { useSharedStoredState } from '@/lib/sharedStore'
+import { createAccessRequest } from '@/services/backendService'
+import { createHospitalAdmission, createHospitalDepartment, createHospitalStaffInvitation, getHospitalProfile, listHospitalDepartments, listHospitalDoctors, listHospitalNursingStaff, listHospitalPatientRequests, resolveMediFileCode, saveHospitalProfile, setHospitalAdmissionStatus, setHospitalStaffActive, unlinkDoctorFromHospital, updateHospitalDepartment, uploadHospitalRecord } from '@/services/hospitalService'
+import { listMedicalRecords } from '@/services/patientDataService'
+import { createHospitalAppointment, listHospitalAppointments, updateHospitalAppointment } from '@/services/appointmentService'
+import { supabase } from '@/lib/supabase'
 
 type HospitalPatient = {
   id: string
@@ -20,11 +26,14 @@ type HospitalPatient = {
   updated: string
   visitDay: string
   hasVisited: boolean
+  source: 'admission' | 'request'
+  admissionId?: string
+  patientProfileId?: string
   department?: string
   expectedDischargeDate?: string
 }
 
-type HospitalAppointment = DemoAppointment
+type HospitalAppointment = DemoAppointment & { hospitalId: string; doctorProfileId: string | null }
 
 type HospitalStaffMember = {
   id: string
@@ -43,67 +52,79 @@ type HospitalStaffMember = {
 }
 
 type HospitalDepartment = {
+  id: string
   name: string
   beds: number
   occupied: number
 }
 
-type HospitalLinkRequest = {
-  id: number
-  name: string
-  qualification: string
-  action: string
-  status: 'Pending' | 'Accepted' | 'Declined'
+function mapHospitalDoctor(doctor: Awaited<ReturnType<typeof listHospitalDoctors>>[number]): HospitalStaffMember {
+  return {
+    id: doctor.id,
+    name: doctor.fullName,
+    email: doctor.email,
+    role: 'doctor',
+    department: doctor.specialization || 'General',
+    detail: `${doctor.qualification} · ${doctor.specialization} · ${doctor.experience} years`,
+    active: doctor.availability === 'Available',
+    qualification: doctor.qualification,
+    specialization: doctor.specialization,
+    experience: doctor.experience,
+    phone: doctor.phone,
+    registrationNumber: doctor.registrationNumber,
+  }
 }
 
 function appointmentDateLabel(date: string) {
   return formatAppointmentDate(date)
 }
 
-const initialPatients: HospitalPatient[] = [
-  { name: 'Anika Sharma', id: 'MF-4821', status: 'Admitted', summary: 'Hypertension · O+', room: 'Ward 4 / Room 12', updated: '10 min ago', visitDay: 'Today', hasVisited: true, department: 'General Ward' },
-  { name: 'Rahul Verma', id: 'MF-3918', status: 'Outpatient', summary: 'Cardiac consultation', room: 'Outpatient', updated: '24 min ago', visitDay: 'Today', hasVisited: true },
-  { name: 'Meera Patel', id: 'MF-7352', status: 'Discharged', summary: 'Post-surgery follow-up', room: 'Discharged', updated: '1 hr ago', visitDay: 'Yesterday', hasVisited: true },
-  { name: 'Ashwin Mehta', id: 'MF-5140', status: 'Scheduled', summary: 'Orthopedic consultation', room: 'Outpatient', updated: 'Tomorrow', visitDay: 'Tomorrow', hasVisited: true },
-  { name: 'Sana Khan', id: 'MF-8192', status: 'Shared', summary: 'Active sharing · No visit recorded', room: 'Not admitted', updated: '1 day ago', visitDay: 'Shared but Never Visited', hasVisited: false },
-]
-
-const initialStaff: HospitalStaffMember[] = [
-  { id: '1', name: 'Dr. Sarah Johnson', email: 'sarah@example.test', role: 'doctor', department: 'Cardiology', detail: 'MBBS · Cardiologist · 12 years', active: true, qualification: 'MBBS, MD', specialization: 'Cardiology', experience: '12' },
-  { id: '2', name: 'Dr. Amit Rao', email: 'amit@example.test', role: 'doctor', department: 'Neurology', detail: 'MBBS · Neurologist · 9 years', active: true, qualification: 'MBBS, MD', specialization: 'Neurology', experience: '9' },
-  { id: '3', name: 'Priya Iyer', email: 'priya@example.test', role: 'nurse', department: 'ICU', detail: 'BSc Nursing · ICU · 6 years', active: true },
-  { id: '4', name: 'Karan Shah', email: 'karan@example.test', role: 'paramedical', department: 'Radiology', detail: 'Radiography · X-Ray · 5 years', active: true },
-]
-
-const initialDepartments: HospitalDepartment[] = [
-  { name: 'General Ward', beds: 50, occupied: 38 },
-  { name: 'Cardiology', beds: 20, occupied: 13 },
-  { name: 'Neurology', beds: 18, occupied: 10 },
-  { name: 'Emergency', beds: 30, occupied: 21 },
-  { name: 'ICU', beds: 12, occupied: 10 },
-  { name: 'Radiology', beds: 8, occupied: 4 },
-]
-
 function clearDashboardOverrides() {
   localStorage.removeItem('medifile-hospital-dashboard-overrides')
 }
 
-const initialLinkRequests: HospitalLinkRequest[] = [
-  { id: 1, name: 'Dr. Neha Singh', qualification: 'MBBS · Gynecologist', action: 'Doctor requested a link', status: 'Pending' },
-  { id: 2, name: 'City Diagnostic Centre', qualification: 'Hospital invitation', action: 'Pending doctor response', status: 'Pending' },
-]
-
 function useStoredState<T>(key: string, initial: T) {
-  const [value, setValue] = useState<T>(() => {
-    try {
-      const saved = localStorage.getItem(key)
-      return saved ? JSON.parse(saved) as T : initial
-    } catch {
-      return initial
-    }
-  })
-  useEffect(() => localStorage.setItem(key, JSON.stringify(value)), [key, value])
-  return [value, setValue] as const
+  return useSharedStoredState(key, initial)
+}
+
+async function loadHospitalPatients(hospitalId: string): Promise<HospitalPatient[]> {
+  const [requestRows, admissionRows] = await Promise.all([
+    listHospitalPatientRequests(hospitalId),
+    supabase.from('hospital_admissions')
+      .select('id,patient_name,department,room,status,expected_discharge_date,created_at')
+      .eq('hospital_id', hospitalId)
+      .order('created_at', { ascending: false }),
+  ])
+  if (admissionRows.error) throw admissionRows.error
+  const requested: HospitalPatient[] = requestRows.map((request) => ({
+    id: request.patient_profile_id,
+    patientProfileId: request.patient_profile_id,
+    name: request.patient_name,
+    status: request.request_status === 'approved' && request.permission_expires_at && new Date(request.permission_expires_at) > new Date()
+      ? 'Shared'
+      : request.request_status === 'pending' ? 'Pending approval' : request.request_status,
+    summary: request.purpose,
+    room: 'Not admitted',
+    updated: new Date(request.created_at).toLocaleString(),
+    visitDay: new Date(request.created_at).toDateString() === new Date().toDateString() ? 'Today' : 'Yesterday',
+    hasVisited: false,
+    source: 'request',
+  }))
+  const admissions: HospitalPatient[] = (admissionRows.data ?? []).map((admission) => ({
+    id: `admission-${admission.id}`,
+    admissionId: admission.id,
+    name: admission.patient_name,
+    status: admission.status,
+    summary: admission.department,
+    room: admission.room || admission.department,
+    updated: new Date(admission.created_at).toLocaleString(),
+    visitDay: new Date(admission.created_at).toDateString() === new Date().toDateString() ? 'Today' : 'Yesterday',
+    hasVisited: true,
+    department: admission.department,
+    expectedDischargeDate: admission.expected_discharge_date ?? undefined,
+    source: 'admission',
+  }))
+  return [...requested, ...admissions]
 }
 
 const navigation = [
@@ -193,21 +214,83 @@ export function HospitalLayout({ children }: { children: ReactNode }) {
 export function HospitalDashboardPage() {
   const { activeHospitalId, hospitalMemberships } = useAuth()
   const membership = hospitalMemberships.find((item) => item.hospitalId === activeHospitalId) ?? hospitalMemberships[0]
-  const [patients, setPatients] = useStoredState('medifile-hospital-patients', initialPatients)
-  const [appointments] = useStoredState<HospitalAppointment[]>(demoAppointmentsKey, initialDemoAppointments)
-  const [staff] = useStoredState('medifile-hospital-staff', initialStaff)
-  const [doctorProfile] = useStoredState('medifile-doctor-profile', { fullName: 'Dr. Sarah Johnson', availability: 'Available' })
-  const [departments, setDepartments] = useStoredState<HospitalDepartment[]>('medifile-hospital-departments', initialDepartments)
+  const [patients, setPatients] = useState<HospitalPatient[]>([])
+  const [appointments, setAppointments] = useState<HospitalAppointment[]>([])
+  const [staff, setStaff] = useState<HospitalStaffMember[]>([])
+  const [departments, setDepartments] = useState<HospitalDepartment[]>([])
   const [overrides, setOverrides] = useStoredState<Record<string, number> | null>('medifile-hospital-dashboard-overrides', null)
   const [editStatsOpen, setEditStatsOpen] = useState(false)
   const [departmentToEdit, setDepartmentToEdit] = useState<HospitalDepartment | null>(null)
   const [departmentError, setDepartmentError] = useState('')
-  const [dischargePrompt, setDischargePrompt] = useState<HospitalPatient | null>(() =>
-    patients.find((item) => item.status === 'Admitted'
-      && item.expectedDischargeDate === localDate(0)
-      && !localStorage.getItem(`medifile-discharge-prompt-${item.id}-${localDate(0)}`)) ?? null)
+  const [dischargePrompt, setDischargePrompt] = useState<HospitalPatient | null>(null)
   const [dashboardError, setDashboardError] = useState('')
-  const hospitalName = membership?.hospitalName ?? 'City General Hospital'
+  const hospitalName = membership?.hospitalName ?? 'Hospital'
+  useEffect(() => {
+    let active = true
+    if (!activeHospitalId) {
+      setDepartments([])
+      return () => { active = false }
+    }
+    listHospitalDepartments(activeHospitalId)
+      .then((rows) => { if (active) setDepartments(rows) })
+      .catch((cause) => { if (active) setDashboardError(cause instanceof Error ? cause.message : 'Could not load hospital departments.') })
+    return () => { active = false }
+  }, [activeHospitalId])
+  useEffect(() => {
+    let active = true
+    if (!activeHospitalId) {
+      return () => { active = false }
+    }
+    listHospitalDoctors(activeHospitalId)
+      .then((doctors) => {
+        if (active) setStaff(doctors.map((doctor) => ({
+          id: doctor.id,
+          name: doctor.fullName,
+          email: doctor.email,
+          role: 'doctor',
+          department: doctor.specialization || 'General',
+          detail: `${doctor.qualification} · ${doctor.specialization} · ${doctor.experience} years`,
+          active: doctor.availability === 'Available',
+          qualification: doctor.qualification,
+          specialization: doctor.specialization,
+          experience: doctor.experience,
+          phone: doctor.phone,
+          registrationNumber: doctor.registrationNumber,
+        })))
+      })
+      .catch((cause) => { if (active) setDashboardError(cause instanceof Error ? cause.message : 'Could not load hospital doctors.') })
+    return () => { active = false }
+  }, [activeHospitalId])
+  useEffect(() => {
+    let active = true
+    if (!activeHospitalId) {
+      setAppointments([])
+      return () => { active = false }
+    }
+    listHospitalAppointments(activeHospitalId)
+      .then((rows) => { if (active) setAppointments(rows) })
+      .catch((cause) => { if (active) setDashboardError(cause instanceof Error ? cause.message : 'Could not load hospital appointments.') })
+    return () => { active = false }
+  }, [activeHospitalId])
+  useEffect(() => {
+    let active = true
+    if (!activeHospitalId) {
+      setPatients([])
+      return () => { active = false }
+    }
+    loadHospitalPatients(activeHospitalId)
+      .then((rows) => {
+        if (!active) return
+        setPatients(rows)
+        setDischargePrompt(rows.find((item) => item.source === 'admission'
+          && item.status === 'Admitted'
+          && item.expectedDischargeDate === localDate(0)) ?? null)
+      })
+      .catch((cause) => {
+        if (active) setDashboardError(cause instanceof Error ? cause.message : 'Could not load hospital patient data.')
+      })
+    return () => { active = false }
+  }, [activeHospitalId])
   const todayAppointments = appointments.filter((item) => item.date === localDate(0)
     && item.status !== 'Cancelled' && item.status !== 'Rejected' && item.hospitalName === hospitalName)
   const calculatedStats = [
@@ -215,8 +298,7 @@ export function HospitalDashboardPage() {
     { key: 'currentlyAdmitted', value: patients.filter((item) => item.status === 'Admitted').length, label: 'Currently admitted' },
     { key: 'dischargedToday', value: patients.filter((item) => item.status === 'Discharged' && item.visitDay === 'Today').length, label: 'Discharged today' },
     { key: 'appointmentsToday', value: todayAppointments.length, label: "Today's appointments" },
-    { key: 'availableDoctors', value: staff.filter((item) => item.role === 'doctor' && item.active
-      && (item.name !== doctorProfile.fullName || doctorProfile.availability === 'Available')).length, label: 'Available doctors' },
+    { key: 'availableDoctors', value: staff.filter((item) => item.role === 'doctor' && item.active).length, label: 'Available doctors' },
     { key: 'availableBeds', value: departments.reduce((total, item) => total + Math.max(0, item.beds - item.occupied), 0), label: 'Available beds' },
   ]
   const stats = calculatedStats.map((item) => ({ ...item, value: overrides?.[item.key] ?? item.value }))
@@ -230,7 +312,7 @@ export function HospitalDashboardPage() {
     setEditStatsOpen(false)
   }
 
-  function saveDepartment(event: React.FormEvent<HTMLFormElement>) {
+  async function saveDepartment(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!departmentToEdit) return
     const data = new FormData(event.currentTarget)
@@ -240,36 +322,40 @@ export function HospitalDashboardPage() {
       setDepartmentError('Occupied beds cannot exceed the department’s total beds.')
       return
     }
-    setDepartments(departments.map((item) => item.name === departmentToEdit.name ? { ...item, beds, occupied } : item))
+    try {
+      await updateHospitalDepartment({ id: departmentToEdit.id, beds, occupied })
+      setDepartments((current) => current.map((item) => item.id === departmentToEdit.id ? { ...item, beds, occupied } : item))
+    } catch (cause) {
+      setDepartmentError(cause instanceof Error ? cause.message : 'Could not save department bed capacity.')
+      return
+    }
     setOverrides(null)
     clearDashboardOverrides()
     setDepartmentError('')
     setDepartmentToEdit(null)
   }
 
-  function confirmScheduledDischarge() {
-    if (!dischargePrompt) return
+  async function confirmScheduledDischarge() {
+    const admissionId = dischargePrompt?.admissionId
+    if (!dischargePrompt || !admissionId) return
     const patient = dischargePrompt
-    localStorage.setItem(`medifile-discharge-prompt-${patient.id}-${localDate(0)}`, 'shown')
-    setPatients(patients.map((item) => item.id === patient.id
-      ? { ...item, status: 'Discharged', room: 'Discharged', updated: 'Just now', visitDay: 'Today' }
-      : item))
-    if (patient.department) setDepartments(departments.map((item) => item.name === patient.department
-      ? { ...item, occupied: Math.max(0, item.occupied - 1) }
-      : item))
-    setOverrides(null)
-    clearDashboardOverrides()
-    setDischargePrompt(null)
     try {
+      await setHospitalAdmissionStatus({ admissionId, status: 'Discharged', room: 'Discharged' })
+      setPatients(patients.map((item) => item.id === patient.id
+        ? { ...item, status: 'Discharged', room: 'Discharged', updated: 'Just now', visitDay: 'Today' }
+        : item))
+      if (activeHospitalId) setDepartments(await listHospitalDepartments(activeHospitalId))
+      setOverrides(null)
+      clearDashboardOverrides()
+      setDischargePrompt(null)
       addLocalNotification('medifile-hospital-notifications', 'Scheduled discharge confirmed', `${patient.name} was marked as discharged today.`)
       setDashboardError('')
     } catch (cause) {
-      setDashboardError(cause instanceof Error ? cause.message : 'Discharge updated, but its notification could not be saved.')
+      setDashboardError(cause instanceof Error ? cause.message : 'Could not save the patient discharge.')
     }
   }
 
   function dismissScheduledDischarge() {
-    if (dischargePrompt) localStorage.setItem(`medifile-discharge-prompt-${dischargePrompt.id}-${localDate(0)}`, 'shown')
     setDischargePrompt(null)
   }
 
@@ -282,7 +368,7 @@ export function HospitalDashboardPage() {
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4"><p className="text-xs text-ink/50">{overrides ? 'Showing manual dashboard values.' : 'Counts update from patient, appointment, staff, and bed records.'}</p><div className="flex gap-2"><button type="button" onClick={() => { setOverrides(null); clearDashboardOverrides() }} className="h-10 rounded-lg border border-line px-4 text-sm font-bold">Use automatic counts</button><button type="button" onClick={() => setEditStatsOpen(true)} className="inline-flex h-10 items-center gap-2 rounded-lg bg-accent-dark px-4 text-sm font-bold text-white"><Pencil size={15} /> Edit counts</button></div></div>
       </section>
       <section className="mt-5 grid gap-5 lg:grid-cols-2">
-        <div className="rounded-xl border border-line bg-white p-5"><div className="flex items-center justify-between"><h2 className="font-extrabold">Bed status by department</h2><span className="text-xs text-ink/50">Edit occupancy here</span></div><div className="mt-5 overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b border-line text-xs text-ink/45"><th className="py-3">Department</th><th>Total</th><th>Occupied</th><th>Available</th><th></th></tr></thead><tbody>{departments.map((department) => <tr key={department.name} className="border-b border-line last:border-0"><td className="py-3 font-bold">{department.name}</td><td>{department.beds}</td><td>{department.occupied}</td><td className="font-bold text-success">{department.beds - department.occupied}</td><td><button type="button" onClick={() => { setDepartmentError(''); setDepartmentToEdit(department) }} className="rounded-lg p-2 text-accent-dark" aria-label={`Edit ${department.name} bed capacity`}><Pencil size={15} /></button></td></tr>)}</tbody></table></div></div>
+        <div className="rounded-xl border border-line bg-white p-5"><div className="flex items-center justify-between"><h2 className="font-extrabold">Bed status by department</h2><span className="text-xs text-ink/50">Edit occupancy here</span></div><div className="mt-5 overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b border-line text-xs text-ink/45"><th className="py-3">Department</th><th>Total</th><th>Occupied</th><th>Available</th><th></th></tr></thead><tbody>{departments.map((department) => <tr key={department.id} className="border-b border-line last:border-0"><td className="py-3 font-bold">{department.name}</td><td>{department.beds}</td><td>{department.occupied}</td><td className="font-bold text-success">{department.beds - department.occupied}</td><td><button type="button" onClick={() => { setDepartmentError(''); setDepartmentToEdit(department) }} className="rounded-lg p-2 text-accent-dark" aria-label={`Edit ${department.name} bed capacity`}><Pencil size={15} /></button></td></tr>)}</tbody></table>{departments.length === 0 && <p className="py-4 text-sm text-ink/55">No departments set up yet.</p>}</div></div>
         <div className="rounded-xl border border-line bg-white p-5"><div className="flex items-center justify-between"><h2 className="font-extrabold">Recent patient entries</h2><Link to="/hospital/patients" className="text-xs font-bold text-accent-dark">Patient directory</Link></div><div className="mt-4 space-y-3">{patients.filter((item) => item.visitDay === 'Today').slice(0, 5).map((patient) => <div key={patient.id} className="flex items-start gap-3 border-t border-line pt-3 first:border-0"><span className="mt-1 h-2 w-2 rounded-full bg-accent" /><div className="flex-1"><p className="text-sm font-bold">{patient.status === 'Discharged' ? 'Patient discharged' : patient.status === 'Admitted' ? 'New admission' : 'Patient entry'} · {patient.name}</p><p className="mt-1 text-xs text-ink/45">{patient.room} · {patient.updated}</p></div></div>)}{patients.every((item) => item.visitDay !== 'Today') && <p className="text-sm text-ink/55">No patient entries today.</p>}</div></div>
       </section>
       <section className="mt-5 rounded-xl border border-line bg-white p-5"><div className="flex items-center justify-between"><h2 className="font-extrabold">Upcoming appointments</h2><Link to="/hospital/appointments" className="text-xs font-bold text-accent-dark">View all</Link></div>{upcomingAppointments.length === 0 ? <div className="mt-4"><EmptyState title="No upcoming appointments" detail="New appointment requests will appear here." /></div> : <div className="mt-5 overflow-x-auto"><table className="w-full min-w-[720px] text-left text-sm"><thead><tr className="border-b border-line text-xs text-ink/45"><th className="py-3">Patient</th><th>Department</th><th>Doctor</th><th>Date & time</th><th>Accepted by</th><th>Status</th></tr></thead><tbody>{upcomingAppointments.map((item) => <tr key={item.id} className="border-b border-line last:border-0"><td className="py-3 font-bold">{item.patient}</td><td>{item.department}</td><td>{item.doctor}</td><td>{appointmentDateLabel(item.date)}<br /><span className="text-xs text-ink/45">{formatAppointmentTime(item.time)}</span></td><td>{item.acceptedBy ?? '—'}</td><td><span className={`rounded-full px-2 py-1 text-xs font-bold ${item.status === 'Accepted' ? 'bg-success/10 text-success' : item.status === 'Cancelled' || item.status === 'Rejected' ? 'bg-error/10 text-error' : 'bg-warning/10 text-warning'}`}>{item.status === 'Sent' ? 'Sent to doctor' : item.status}</span></td></tr>)}</tbody></table></div>}</section>
@@ -296,20 +382,13 @@ export function HospitalDashboardPage() {
 export function HospitalPatientsPage() {
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('All')
-  const [patients, setPatients] = useStoredState('medifile-hospital-patients', initialPatients)
-  const [records, setRecords] = useStoredState('medifile-hospital-records', [
-    { id: 1, patientId: 'MF-4821', title: 'Cardiology follow-up', category: 'Consultation', date: localDate(0) },
-  ])
-  const [departments, setDepartments] = useStoredState<HospitalDepartment[]>('medifile-hospital-departments', initialDepartments)
-  const [profile] = useStoredState('medifile-profile', { name: 'Anika Sharma' })
-  const [patientRecords] = useStoredState('medifile-records', initialMedicalRecords)
-  const [medications] = useStoredState('medifile-medications', [])
-  const [allergies] = useStoredState('medifile-allergies', [])
-  const [conditions] = useStoredState('medifile-conditions', [])
-  const [sharedAccess] = useStoredState('medifile-shared-access', [{ hospital: 'City General Hospital', expires: '2026-12-12', status: 'Active' }])
+  const [patients, setPatients] = useState<HospitalPatient[]>([])
+  const [records, setRecords] = useState<LocalMedicalRecord[]>([])
+  const [departments, setDepartments] = useState<HospitalDepartment[]>([])
   const { activeHospitalId, hospitalMemberships } = useAuth()
   const currentHospital = hospitalMemberships.find((item) => item.hospitalId === activeHospitalId) ?? hospitalMemberships[0]
-  const hospitalName = currentHospital?.hospitalName ?? 'City General Hospital'
+  const hospitalName = currentHospital?.hospitalName ?? 'Hospital'
+  const [loading, setLoading] = useState(true)
   const [selected, setSelected] = useState<HospitalPatient | null>(null)
   const [recordFor, setRecordFor] = useState<HospitalPatient | null>(null)
   const [recordOpen, setRecordOpen] = useState(false)
@@ -320,43 +399,65 @@ export function HospitalPatientsPage() {
   const [scanOpen, setScanOpen] = useState(false)
   const [scannedCode, setScannedCode] = useState('')
   const [scanError, setScanError] = useState('')
-  const hasActiveShare = (patientName: string | undefined) => patientName === profile.name && sharedAccess.some((item) =>
-    item.hospital === hospitalName && item.status === 'Active' && item.expires >= localDate(0))
+  const [patientError, setPatientError] = useState('')
+
+  const refreshPatients = useCallback(async () => {
+    if (!activeHospitalId) return
+    setPatients(await loadHospitalPatients(activeHospitalId))
+  }, [activeHospitalId])
+
+  useEffect(() => {
+    let active = true
+    refreshPatients()
+      .catch((cause) => { if (active) setPatientError(cause instanceof Error ? cause.message : 'Could not load the hospital patient directory.') })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [refreshPatients])
+
+  useEffect(() => {
+    let active = true
+    if (!activeHospitalId) {
+      setDepartments([])
+      return () => { active = false }
+    }
+    listHospitalDepartments(activeHospitalId)
+      .then((rows) => { if (active) setDepartments(rows) })
+      .catch((cause) => { if (active) setPatientError(cause instanceof Error ? cause.message : 'Could not load hospital departments.') })
+    return () => { active = false }
+  }, [activeHospitalId])
+
   const filters = ['All', 'Today', 'Tomorrow', 'Yesterday', 'Admitted', 'Discharged', 'Shared but Never Visited']
   const visible = patients.filter((patient) => {
     const matchesSearch = `${patient.name} ${patient.id} ${patient.summary}`.toLowerCase().includes(search.toLowerCase())
     const matchesFilter = filter === 'All'
       || patient.visitDay === filter
       || patient.status === filter
-      || (filter === 'Shared but Never Visited' && !patient.hasVisited)
+      || (filter === 'Shared but Never Visited' && patient.status === 'Shared' && !patient.hasVisited)
     return matchesSearch && matchesFilter
   })
 
-  function addRecord(event: React.FormEvent<HTMLFormElement>) {
+  async function addRecord(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!recordFor) return
+    if (!recordFor?.patientProfileId || !activeHospitalId) return
     const data = new FormData(event.currentTarget)
-    const newRecord = {
-      id: Date.now(),
-      patientId: recordFor.id,
-      title: String(data.get('title')).trim(),
-      category: String(data.get('category')),
-      date: String(data.get('date')),
-    }
     try {
-      if (hasActiveShare(recordFor.name)) {
-        addLocalMedicalRecord({
-          id: newRecord.id,
-          date: newRecord.date,
-          type: newRecord.category === 'Lab Results' ? 'Test report' : newRecord.category,
-          description: newRecord.title,
-          doctor: `${hospitalName} care team`,
-          status: 'Added',
-          patientName: recordFor.name,
-        })
-        addLocalNotification('medifile-notifications', 'New hospital record added', `${hospitalName} added “${newRecord.title}” to your medical records.`)
-      }
-      setRecords([...records, newRecord])
+      const category = String(data.get('category'))
+      await uploadHospitalRecord({
+        hospitalId: activeHospitalId,
+        patientId: recordFor.patientProfileId,
+        title: String(data.get('title')).trim(),
+        category: category === 'Lab Results' ? 'blood_test' : category === 'Prescription' ? 'prescription' : category === 'Discharge Summary' ? 'discharge_summary' : 'other',
+        date: String(data.get('date')),
+      })
+      const patientRecords = await listMedicalRecords()
+      setRecords(patientRecords.filter((record) => record.owner_profile_id === recordFor.patientProfileId).map((record) => ({
+        id: record.id,
+        date: record.record_date,
+        type: record.category,
+        description: record.title,
+        doctor: record.provider_name ?? hospitalName,
+        status: record.verification_status,
+      })))
       setRecordError('')
     } catch (cause) {
       setRecordError(cause instanceof Error ? cause.message : 'Could not save this patient record.')
@@ -366,8 +467,9 @@ export function HospitalPatientsPage() {
     setRecordFor(null)
   }
 
-  function addPatient(event: React.FormEvent<HTMLFormElement>) {
+  async function addPatient(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!activeHospitalId) return
     const data = new FormData(event.currentTarget)
     const departmentName = String(data.get('department'))
     const department = departments.find((item) => item.name === departmentName)
@@ -376,51 +478,51 @@ export function HospitalPatientsPage() {
       return
     }
     const name = String(data.get('name')).trim()
-    const patient: HospitalPatient = {
-      id: `MF-${Date.now().toString().slice(-6)}`,
-      name,
-      status: 'Admitted',
-      summary: 'New admission',
-      room: String(data.get('room')).trim() || departmentName,
-      updated: 'Just now',
-      visitDay: 'Today',
-      hasVisited: true,
-      department: departmentName,
-      expectedDischargeDate: String(data.get('expectedDischargeDate')) || undefined,
-    }
-    setPatients([patient, ...patients])
-    if (department) setDepartments(departments.map((item) => item.name === departmentName ? { ...item, occupied: item.occupied + 1 } : item))
-    clearDashboardOverrides()
-    setNewPatientError('')
-    setAddPatientOpen(false)
     try {
-      addLocalNotification('medifile-hospital-notifications', 'New patient admission', `${name} was added to ${departmentName} today.`)
+      await createHospitalAdmission({
+        hospitalId: activeHospitalId,
+        patientName: name,
+        department: departmentName,
+        room: String(data.get('room')).trim() || departmentName,
+        expectedDischargeDate: String(data.get('expectedDischargeDate')) || null,
+      })
+      setDepartments(await listHospitalDepartments(activeHospitalId))
+      await refreshPatients()
+      clearDashboardOverrides()
+      setNewPatientError('')
+      setAddPatientOpen(false)
     } catch (cause) {
-      setNewPatientError(cause instanceof Error ? cause.message : 'Patient was admitted, but the notification could not be saved.')
+      setNewPatientError(cause instanceof Error ? cause.message : 'Could not save the hospital admission.')
     }
   }
 
-  function confirmDischarge() {
-    if (!discharging) return
-    const patient = discharging
-    setPatients(patients.map((item) => item.id === patient.id
-      ? { ...item, status: 'Discharged', room: 'Discharged', updated: 'Just now', visitDay: 'Today' }
-      : item))
-    if (patient.department) setDepartments(departments.map((item) => item.name === patient.department
-      ? { ...item, occupied: Math.max(0, item.occupied - 1) }
-      : item))
-    clearDashboardOverrides()
-    setDischarging(null)
+  async function confirmDischarge() {
+    const admissionId = discharging?.admissionId
+    if (!discharging || !admissionId) return
     try {
-      addLocalNotification('medifile-hospital-notifications', 'Patient discharged', `${patient.name} was marked as discharged today.`)
+      await setHospitalAdmissionStatus({ admissionId, status: 'Discharged', room: 'Discharged' })
+      if (activeHospitalId) setDepartments(await listHospitalDepartments(activeHospitalId))
+      await refreshPatients()
+      clearDashboardOverrides()
+      setDischarging(null)
     } catch (cause) {
       setNewPatientError(cause instanceof Error ? cause.message : 'Patient was discharged, but the notification could not be saved.')
     }
   }
 
-  function requestPatientAccess() {
+  async function requestPatientAccess() {
     try {
-      addLocalNotification('medifile-notifications', 'Hospital access request', `${hospitalName} scanned your temporary QR code and is requesting permission to view your medical history. Review this request before granting access.`)
+      if (!activeHospitalId) throw new Error('Select an active hospital before requesting patient access.')
+      const patient = await resolveMediFileCode(scannedCode)
+      if (patient.type !== 'patient') throw new Error('Scan a patient MediFile QR code.')
+      await createAccessRequest({
+        patientProfileId: patient.profileId,
+        purpose: `Care at ${hospitalName}`,
+        categories: ['blood_test', 'prescription', 'xray', 'mri', 'ct_scan', 'ultrasound', 'discharge_summary', 'vaccination', 'medical_certificate', 'other'],
+        durationHours: 24,
+        hospitalId: activeHospitalId,
+      })
+      await refreshPatients()
       setScannedCode('')
       setScanError('')
     } catch (cause) {
@@ -430,14 +532,16 @@ export function HospitalPatientsPage() {
 
   return (
     <>
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h1 className="text-2xl font-extrabold">Patient directory</h1><p className="mt-1 text-sm text-ink/55">Manage admissions and review patient records when access is approved.</p></div><div className="flex flex-wrap gap-2"><button type="button" onClick={() => { setScanError(''); setScanOpen(true) }} className="h-11 rounded-xl border border-line px-4 text-sm font-bold">Scan patient QR</button><button type="button" onClick={() => { setNewPatientError(''); setAddPatientOpen(true) }} className="h-11 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">Add patient / admission</button></div></div>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h1 className="text-2xl font-extrabold">Patient directory</h1><p className="mt-1 text-sm text-ink/55">Manage hospital admissions and review patient records only after approval.</p></div><div className="flex flex-wrap gap-2"><button type="button" onClick={() => { setScanError(''); setScanOpen(true) }} className="h-11 rounded-xl border border-line px-4 text-sm font-bold">Scan patient QR</button><button type="button" onClick={() => { setNewPatientError(''); setAddPatientOpen(true) }} className="h-11 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">Add patient / admission</button></div></div>
+      {patientError && <p role="alert" className="mt-4 rounded-lg bg-error/5 p-3 text-sm text-error">{patientError}</p>}
+      {loading && <p role="status" className="mt-4 text-sm text-ink/55">Loading patient directory...</p>}
       {newPatientError && <p role="alert" className="mt-4 rounded-lg bg-error/5 p-3 text-sm text-error">{newPatientError}</p>}
       <label className="relative mt-7 block"><Search className="absolute left-4 top-1/2 -translate-y-1/2 text-ink/40" size={18} /><input value={search} onChange={(event) => setSearch(event.target.value)} className="h-12 w-full rounded-xl border border-line bg-white pl-11 pr-4 text-sm outline-none focus:border-accent" placeholder="Search by name, MediFile code or patient ID" /></label>
       <div className="mt-4 flex gap-2 overflow-x-auto pb-2">{filters.map((item) => <button type="button" key={item} onClick={() => setFilter(item)} className={`shrink-0 rounded-full px-4 py-2 text-xs font-bold ${filter === item ? 'bg-accent-dark text-white' : 'border border-line bg-white text-ink/60'}`}>{item}</button>)}</div>
-      {visible.length === 0 ? <div className="mt-5"><EmptyState title="No matching patients" detail="Try another name or MediFile code." /></div> : <div className="mt-5 grid gap-4 lg:grid-cols-2">{visible.map((patient) => <article key={patient.id} className="rounded-xl border border-line bg-white p-5"><div className="flex items-start gap-4"><div className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-accent-dark text-sm font-extrabold text-white">{patient.name.split(' ').map((part) => part[0]).join('')}</div><div className="min-w-0 flex-1"><div className="flex items-start justify-between gap-3"><div><h2 className="font-extrabold">{patient.name}</h2><p className="mt-1 text-xs text-ink/45">{patient.id}</p></div><span className="shrink-0 rounded-full bg-surface px-2 py-1 text-xs font-bold text-ink/55">{patient.status}</span></div><p className="mt-3 text-sm text-ink/55">{patient.summary}</p><div className="mt-4 flex items-center justify-between border-t border-line pt-3"><p className="text-xs font-bold text-ink/55">{patient.room}</p><div className="flex items-center gap-3"><button type="button" onClick={() => setSelected(patient)} className="text-xs font-extrabold text-accent-dark">Open profile</button>{patient.status === 'Admitted' && <button type="button" onClick={() => setDischarging(patient)} className="text-xs font-bold text-error">Discharge</button>}</div></div></div></div></article>)}</div>}
-      {selected && <Modal title={selected.name} onClose={() => setSelected(null)}><p className="text-sm text-ink/55">{selected.id} · {selected.status} · {selected.room}</p><div className="mt-5 flex items-center justify-between"><h3 className="font-extrabold">Hospital records</h3><button type="button" onClick={() => { setRecordError(''); setRecordFor(selected); setSelected(null); setRecordOpen(true) }} className="h-9 rounded-lg bg-accent-dark px-3 text-xs font-bold text-white">Add record</button></div><div className="mt-3 grid gap-2">{records.filter((record) => record.patientId === selected.id).map((record) => <div key={record.id} className="flex items-center justify-between rounded-lg border border-line p-3"><div><p className="text-sm font-bold">{record.title}</p><p className="mt-1 text-xs text-ink/45">{record.category}</p></div><span className="text-xs text-ink/45">{record.date}</span></div>)}</div>{records.every((record) => record.patientId !== selected.id) && <EmptyState title="No records added" detail="Add a hospital record when appropriate." />}{hasActiveShare(selected.name) ? <section className="mt-5 rounded-xl border border-line p-4"><h3 className="font-extrabold">Patient health summary</h3><div className="mt-3 grid gap-3 text-sm sm:grid-cols-2"><p><b>Allergies:</b> {allergies.map((item: { name?: string }) => item.name).join(', ') || 'None listed'}</p><p><b>Medications:</b> {medications.map((item: { name?: string }) => item.name).join(', ') || 'None listed'}</p><p><b>Conditions:</b> {conditions.map((item: { name?: string }) => item.name).join(', ') || 'None listed'}</p></div><div className="mt-3"><p className="text-sm font-bold">Patient medical records</p><div className="mt-2 grid gap-2">{patientRecords.filter((record: { patientName?: string }) => !record.patientName || record.patientName === selected.name).slice(0, 5).map((record: { id: string | number; date: string; type: string; description: string }) => <p key={record.id} className="rounded-lg bg-surface p-3 text-xs leading-5"><b>{record.type}</b> · {record.description} <span className="text-ink/45">({record.date})</span></p>)}</div></div></section> : <p className="mt-5 rounded-lg bg-surface p-3 text-xs leading-5 text-ink/55">Patient health summaries are hidden until the patient grants access.</p>}{selected.status === 'Admitted' && <button type="button" onClick={() => { setSelected(null); setDischarging(selected) }} className="mt-5 h-10 rounded-xl border border-error px-4 text-sm font-bold text-error">Discharge patient</button>}</Modal>}
+      {visible.length === 0 ? <div className="mt-5"><EmptyState title={loading ? 'Loading patients' : 'No matching patients'} detail="Try another name or scan a patient QR to request access." /></div> : <div className="mt-5 grid gap-4 lg:grid-cols-2">{visible.map((patient) => <article key={patient.id} className="rounded-xl border border-line bg-white p-5"><div className="flex items-start gap-4"><div className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-accent-dark text-sm font-extrabold text-white">{patient.name.split(' ').map((part) => part[0]).join('')}</div><div className="min-w-0 flex-1"><div className="flex items-start justify-between gap-3"><div><h2 className="font-extrabold">{patient.name}</h2><p className="mt-1 text-xs text-ink/45">{patient.source === 'request' ? 'MediFile patient' : patient.department}</p></div><span className="shrink-0 rounded-full bg-surface px-2 py-1 text-xs font-bold text-ink/55">{patient.status}</span></div><p className="mt-3 text-sm text-ink/55">{patient.summary}</p><div className="mt-4 flex items-center justify-between border-t border-line pt-3"><p className="text-xs font-bold text-ink/55">{patient.room}</p><div className="flex items-center gap-3"><button type="button" onClick={async () => { setSelected(patient); setRecords([]); if (patient.patientProfileId && patient.status === 'Shared') { try { const rows = await listMedicalRecords(); setRecords(rows.filter((row) => row.owner_profile_id === patient.patientProfileId).map((row) => ({ id: row.id, date: row.record_date, type: row.category, description: row.title, doctor: row.provider_name ?? 'Not specified', status: row.verification_status }))) } catch (cause) { setRecordError(cause instanceof Error ? cause.message : 'Could not load shared records.') } } }} className="text-xs font-extrabold text-accent-dark">Open profile</button>{patient.status === 'Admitted' && <button type="button" onClick={() => setDischarging(patient)} className="text-xs font-bold text-error">Discharge</button>}</div></div></div></div></article>)}</div>}
+      {selected && <Modal title={selected.name} onClose={() => setSelected(null)}><p className="text-sm text-ink/55">{selected.status} · {selected.room}</p><div className="mt-5 flex items-center justify-between"><h3 className="font-extrabold">Shared medical records</h3>{selected.patientProfileId && selected.status === 'Shared' && <button type="button" onClick={() => { setRecordError(''); setRecordFor(selected); setSelected(null); setRecordOpen(true) }} className="h-9 rounded-lg bg-accent-dark px-3 text-xs font-bold text-white">Add record</button>}</div>{recordError && <p role="alert" className="mt-3 text-sm text-error">{recordError}</p>}<div className="mt-3 grid gap-2">{records.map((record) => <div key={record.id} className="flex items-center justify-between rounded-lg border border-line p-3"><div><p className="text-sm font-bold">{record.description}</p><p className="mt-1 text-xs text-ink/45">{record.type}</p></div><span className="text-xs text-ink/45">{record.date}</span></div>)}</div>{records.length === 0 && <EmptyState title={selected.status === 'Shared' ? 'No records available' : 'Patient approval required'} detail={selected.status === 'Shared' ? 'No shared records are currently available.' : 'The patient must approve the request before records can be viewed.'} />}{selected.status === 'Admitted' && selected.admissionId && <button type="button" onClick={() => { setSelected(null); setDischarging(selected) }} className="mt-5 h-10 rounded-xl border border-error px-4 text-sm font-bold text-error">Discharge patient</button>}</Modal>}
       {recordOpen && recordFor && <Modal title={`Add record for ${recordFor.name}`} onClose={() => { setRecordOpen(false); setRecordFor(null) }}><form onSubmit={addRecord} className="grid gap-4"><label className="text-sm font-bold">Record title<input required name="title" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Category<select name="category" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm"><option>Consultation</option><option>Lab Results</option><option>Prescription</option><option>Discharge Summary</option><option>Other</option></select></label><label className="text-sm font-bold">Record date<input required type="date" name="date" defaultValue={localDate(0)} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label>{recordError && <p role="alert" className="text-sm text-error">{recordError}</p>}<p className="rounded-lg bg-surface p-3 text-xs leading-5 text-ink/55">A record is added to the patient portal only when the matching patient has granted this hospital access.</p><button type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white">Save record</button></form></Modal>}
-      {addPatientOpen && <Modal title="Add patient admission" onClose={() => setAddPatientOpen(false)}><form onSubmit={addPatient} className="grid gap-4"><label className="text-sm font-bold">Patient full name<input required name="name" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Department<select name="department" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm">{departments.map((department) => <option key={department.name}>{department.name}</option>)}</select></label><label className="text-sm font-bold">Ward / room<input name="room" placeholder="Ward 4 / Room 12" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Expected discharge date (optional)<input type="date" name="expectedDischargeDate" min={localDate(0)} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /><span className="mt-1 block text-xs font-normal text-ink/50">If set to today, the dashboard will ask you to confirm discharge.</span></label>{newPatientError && <p role="alert" className="text-sm text-error">{newPatientError}</p>}<button type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white">Confirm admission</button></form></Modal>}
+      {addPatientOpen && <Modal title="Add patient admission" onClose={() => setAddPatientOpen(false)}><form onSubmit={addPatient} className="grid gap-4"><label className="text-sm font-bold">Patient full name<input required name="name" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Department<select required name="department" defaultValue="" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm"><option value="" disabled>Select a department</option>{departments.map((department) => <option key={department.id}>{department.name}</option>)}</select></label><label className="text-sm font-bold">Ward / room<input name="room" placeholder="Ward 4 / Room 12" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Expected discharge date (optional)<input type="date" name="expectedDischargeDate" min={localDate(0)} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /><span className="mt-1 block text-xs font-normal text-ink/50">If set to today, the dashboard will ask you to confirm discharge.</span></label>{newPatientError && <p role="alert" className="text-sm text-error">{newPatientError}</p>}<button disabled={departments.length === 0} type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white disabled:opacity-50">Confirm admission</button>{departments.length === 0 && <p className="text-xs text-ink/55">A department must be created before admitting a patient.</p>}</form></Modal>}
       {discharging && <Modal title="Confirm patient discharge" onClose={() => setDischarging(null)}><p className="text-sm leading-6 text-ink/65">Mark <b>{discharging.name}</b> as discharged today? The hospital dashboard and department bed availability will update.</p><div className="mt-5 flex justify-end gap-3"><button type="button" onClick={() => setDischarging(null)} className="h-10 rounded-xl border border-line px-4 text-sm font-bold">No, keep admitted</button><button type="button" onClick={confirmDischarge} className="h-10 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">Yes, discharge</button></div></Modal>}
       {scanOpen && <Modal title="Scan a patient QR code" onClose={() => setScanOpen(false)}><QrScanner onScan={(code) => { setScannedCode(code); setScanOpen(false); setScanError('') }} /></Modal>}
       {scannedCode && <Modal title="Patient access request" onClose={() => setScannedCode('')}><p className="text-sm leading-6 text-ink/65">QR code scanned. Send a request to the patient to review and approve access before viewing medical history.</p><p className="mt-3 break-all rounded-lg bg-surface p-3 text-xs font-bold">{scannedCode}</p>{scanError && <p role="alert" className="mt-3 text-sm text-error">{scanError}</p>}<button type="button" onClick={requestPatientAccess} className="mt-5 h-11 w-full rounded-xl bg-accent-dark text-sm font-bold text-white">Request patient approval</button></Modal>}
@@ -448,15 +552,66 @@ export function HospitalPatientsPage() {
 export function HospitalAppointmentsPage() {
   const [filter, setFilter] = useState('All')
   const [open, setOpen] = useState(false)
-  const [appointments, setAppointments] = useStoredState<HospitalAppointment[]>(demoAppointmentsKey, initialDemoAppointments)
-  const [staff] = useStoredState<HospitalStaffMember[]>('medifile-hospital-staff', initialStaff)
+  const [appointments, setAppointments] = useState<HospitalAppointment[]>([])
+  const [staff, setStaff] = useState<HospitalStaffMember[]>([])
+  const [departments, setDepartments] = useState<HospitalDepartment[]>([])
   const [selectedAppointment, setSelectedAppointment] = useState<HospitalAppointment | null>(null)
   const [assignmentDoctor, setAssignmentDoctor] = useState('')
   const [actionError, setActionError] = useState('')
   const { activeHospitalId, hospitalMemberships } = useAuth()
   const currentHospital = hospitalMemberships.find((item) => item.hospitalId === activeHospitalId) ?? hospitalMemberships[0]
-  const hospitalName = currentHospital?.hospitalName ?? 'City General Hospital'
+  const hospitalName = currentHospital?.hospitalName ?? 'Hospital'
   const availableDoctors = staff.filter((item) => item.role === 'doctor' && item.active)
+  const refreshAppointments = useCallback(async () => {
+    if (!activeHospitalId) {
+      setAppointments([])
+      return
+    }
+    setAppointments(await listHospitalAppointments(activeHospitalId))
+  }, [activeHospitalId])
+  useEffect(() => {
+    let active = true
+    if (!activeHospitalId) {
+      setStaff([])
+      return () => { active = false }
+    }
+    listHospitalDoctors(activeHospitalId)
+      .then((doctors) => {
+        if (active) setStaff(doctors.map((doctor) => ({
+          id: doctor.id,
+          name: doctor.fullName,
+          email: doctor.email,
+          role: 'doctor',
+          department: doctor.specialization || 'General',
+          detail: `${doctor.qualification} · ${doctor.specialization} · ${doctor.experience} years`,
+          active: doctor.availability === 'Available',
+          qualification: doctor.qualification,
+          specialization: doctor.specialization,
+          experience: doctor.experience,
+          phone: doctor.phone,
+          registrationNumber: doctor.registrationNumber,
+        })))
+      })
+      .catch((cause) => { if (active) setActionError(cause instanceof Error ? cause.message : 'Could not load linked doctors.') })
+    return () => { active = false }
+  }, [activeHospitalId])
+  useEffect(() => {
+    let active = true
+    refreshAppointments()
+      .catch((cause) => { if (active) setActionError(cause instanceof Error ? cause.message : 'Could not load appointments.') })
+    return () => { active = false }
+  }, [refreshAppointments])
+  useEffect(() => {
+    let active = true
+    if (!activeHospitalId) {
+      setDepartments([])
+      return () => { active = false }
+    }
+    listHospitalDepartments(activeHospitalId)
+      .then((rows) => { if (active) setDepartments(rows) })
+      .catch((cause) => { if (active) setActionError(cause instanceof Error ? cause.message : 'Could not load hospital departments.') })
+    return () => { active = false }
+  }, [activeHospitalId])
   const filters = ['All', 'Today', 'Upcoming', 'Pending', 'Sent', 'Accepted', 'Completed', 'Cancelled', 'Rejected']
   const visible = appointments.filter((item) => {
     if (item.hospitalName !== hospitalName) return false
@@ -466,75 +621,89 @@ export function HospitalAppointmentsPage() {
     return item.status === filter
   })
 
-  function save(event: React.FormEvent<HTMLFormElement>) {
+  async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!activeHospitalId) {
+      setActionError('Select an active hospital before creating an appointment.')
+      return
+    }
     const data = new FormData(event.currentTarget)
-    setAppointments([...appointments, {
-      id: Date.now(),
-      patient: String(data.get('patient')).trim(),
-      concern: String(data.get('reason') || 'General consultation').trim(),
-      department: String(data.get('department')),
-      doctor: String(data.get('doctor') || 'Unassigned').trim(),
-      date: String(data.get('date')),
-      time: String(data.get('time')),
-      status: 'Pending',
-      priority: String(data.get('priority')),
-      hospitalName,
-      sentToDoctor: false,
-      requestedBy: 'hospital',
-      notes: String(data.get('notes')).trim(),
-    }])
-    clearDashboardOverrides()
-    setOpen(false)
+    const doctorId = String(data.get('doctor') || '')
+    const doctor = availableDoctors.find((item) => item.id === doctorId)
+    try {
+      await createHospitalAppointment({
+        hospitalId: activeHospitalId,
+        patientName: String(data.get('patient')).trim(),
+        concern: String(data.get('reason') || 'General consultation').trim(),
+        department: String(data.get('department')),
+        doctorProfileId: doctor?.id ?? null,
+        doctorName: doctor?.name ?? 'Unassigned',
+        date: String(data.get('date')),
+        time: String(data.get('time')),
+        priority: String(data.get('priority')),
+        notes: String(data.get('notes')).trim(),
+      })
+      await refreshAppointments()
+      clearDashboardOverrides()
+      setActionError('')
+      setOpen(false)
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : 'Could not create the appointment.')
+    }
   }
 
-  function updateStatus(id: number, status: HospitalAppointment['status']) {
-    setAppointments(appointments.map((item) => item.id === id ? { ...item, status } : item))
-    clearDashboardOverrides()
+  async function updateStatus(id: string | number, status: HospitalAppointment['status']) {
+    try {
+      await updateHospitalAppointment(id, { status })
+      await refreshAppointments()
+      clearDashboardOverrides()
+      setActionError('')
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : 'Could not update the appointment.')
+    }
   }
 
   function reviewAppointment(appointment: HospitalAppointment) {
-    setAssignmentDoctor(availableDoctors.some((doctor) => doctor.name === appointment.doctor) ? appointment.doctor : '')
+    setAssignmentDoctor(appointment.doctorProfileId ?? '')
     setActionError('')
     setSelectedAppointment(appointment)
   }
 
-  function sendToDoctor(appointment: HospitalAppointment, doctorName: string) {
-    if (!availableDoctors.some((doctor) => doctor.name === doctorName)) {
+  async function sendToDoctor(appointment: HospitalAppointment, doctorId: string) {
+    const doctor = availableDoctors.find((item) => item.id === doctorId)
+    if (!doctor) {
       setActionError('Choose an active linked doctor before sending this appointment.')
       return false
     }
-    const updated = appointments.map((item) => item.id === appointment.id
-      ? { ...item, doctor: doctorName, status: 'Sent' as const, sentToDoctor: true }
-      : item)
-    setAppointments(updated)
-    clearDashboardOverrides()
     try {
-      addLocalNotification('medifile-doctor-notifications', 'Appointment sent by hospital', `${appointment.patient} · ${appointment.concern} at ${hospitalName}, ${appointment.date} ${formatAppointmentTime(appointment.time)}. Assigned to ${doctorName}; review and accept or reject it in your appointments.`)
+      await updateHospitalAppointment(appointment.id, {
+        doctorProfileId: doctor.id,
+        doctorName: doctor.name,
+        status: 'Sent',
+      })
+      await refreshAppointments()
+      clearDashboardOverrides()
       setActionError('')
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : 'Appointment was sent, but the doctor notification could not be saved.')
+      setActionError(cause instanceof Error ? cause.message : 'Could not send this appointment to the doctor.')
+      return false
     }
     return true
   }
 
-  function sendAllPending() {
-    const pending = visible.filter((item) => item.status === 'Pending'
-      && availableDoctors.some((doctor) => doctor.name === item.doctor))
+  async function sendAllPending() {
+    const pending = visible.filter((item) => item.status === 'Pending' && item.doctorProfileId)
     if (pending.length === 0) {
       setActionError('Assign an active doctor to pending appointments before sending them.')
       return
     }
-    const pendingIds = new Set(pending.map((item) => item.id))
-    setAppointments(appointments.map((item) => pendingIds.has(item.id)
-      ? { ...item, status: 'Sent', sentToDoctor: true }
-      : item))
-    clearDashboardOverrides()
     try {
-      pending.forEach((item) => addLocalNotification('medifile-doctor-notifications', 'Appointment sent by hospital', `${item.patient} · ${item.concern} at ${hospitalName}, ${item.date} ${formatAppointmentTime(item.time)}. Assigned to ${item.doctor}; review and accept or reject it in your appointments.`))
+      await Promise.all(pending.map((item) => updateHospitalAppointment(item.id, { status: 'Sent' })))
+      await refreshAppointments()
+      clearDashboardOverrides()
       setActionError('')
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : 'Appointments were sent, but one or more doctor notifications could not be saved.')
+      setActionError(cause instanceof Error ? cause.message : 'Could not send pending appointments.')
     }
   }
 
@@ -570,7 +739,7 @@ export function HospitalAppointmentsPage() {
                   <td><div className="flex gap-2">
                     {item.status === 'Pending' && <>
                       <button type="button" onClick={() => reviewAppointment(item)} className="rounded-lg border border-line px-3 py-2 text-xs font-bold">Review</button>
-                      <button type="button" onClick={() => availableDoctors.some((doctor) => doctor.name === item.doctor) ? sendToDoctor(item, item.doctor) : reviewAppointment(item)} className="rounded-lg bg-accent-dark px-3 py-2 text-xs font-bold text-white">{availableDoctors.some((doctor) => doctor.name === item.doctor) ? 'Send to doctor' : 'Assign & send'}</button>
+                      <button type="button" onClick={() => item.doctorProfileId ? void sendToDoctor(item, item.doctorProfileId) : reviewAppointment(item)} className="rounded-lg bg-accent-dark px-3 py-2 text-xs font-bold text-white">{item.doctorProfileId ? 'Send to doctor' : 'Assign & send'}</button>
                     </>}
                     {item.status === 'Sent' && <span className="rounded-lg bg-surface px-3 py-2 text-xs text-ink/55">Waiting for doctor</span>}
                     {item.status !== 'Cancelled' && item.status !== 'Completed' && item.status !== 'Rejected' && <button type="button" onClick={() => updateStatus(item.id, 'Cancelled')} className="rounded-lg border border-error/30 px-3 py-2 text-xs font-bold text-error">Cancel</button>}
@@ -591,24 +760,24 @@ export function HospitalAppointmentsPage() {
           <label className="text-sm font-bold">Assign to active doctor
             <select value={assignmentDoctor} onChange={(event) => setAssignmentDoctor(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm">
               <option value="">Select a doctor</option>
-              {availableDoctors.map((doctor) => <option key={doctor.id} value={doctor.name}>{doctor.name}{doctor.specialization ? ` · ${doctor.specialization}` : ''}</option>)}
+              {availableDoctors.map((doctor) => <option key={doctor.id} value={doctor.id}>{doctor.name}{doctor.specialization ? ` · ${doctor.specialization}` : ''}</option>)}
             </select>
           </label>
           {availableDoctors.length === 0 && <p role="alert" className="text-sm text-error">No active doctors are available. Add or activate a doctor in staff management first.</p>}
         </div>
         <div className="mt-5 flex justify-end gap-3">
           <button type="button" onClick={() => { updateStatus(selectedAppointment.id, 'Cancelled'); setSelectedAppointment(null) }} className="h-10 rounded-xl border border-error px-4 text-sm font-bold text-error">Cancel request</button>
-          <button type="button" onClick={() => { if (sendToDoctor(selectedAppointment, assignmentDoctor)) setSelectedAppointment(null) }} className="h-10 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">Approve and send</button>
+          <button type="button" onClick={async () => { if (await sendToDoctor(selectedAppointment, assignmentDoctor)) setSelectedAppointment(null) }} className="h-10 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">Approve and send</button>
         </div>
       </Modal>}
       {open && <Modal title="New appointment" onClose={() => setOpen(false)}>
         <form onSubmit={save} className="grid gap-4 sm:grid-cols-2">
           <Field label="Patient" name="patient"><input required name="patient" className="h-11 w-full rounded-xl border border-line px-3 text-sm" /></Field>
-          <Field label="Department" name="department"><select name="department" className="h-11 w-full rounded-xl border border-line px-3 text-sm"><option>General</option><option>Cardiology</option><option>Neurology</option><option>Orthopedics</option><option>Emergency</option></select></Field>
+          <Field label="Department" name="department"><select required name="department" defaultValue="" className="h-11 w-full rounded-xl border border-line px-3 text-sm"><option value="" disabled>Select a department</option>{departments.map((department) => <option key={department.id}>{department.name}</option>)}</select></Field>
           <Field label="Preferred doctor" name="doctor">
             <select name="doctor" defaultValue="Unassigned" className="h-11 w-full rounded-xl border border-line px-3 text-sm">
-              <option value="Unassigned">Assign later</option>
-              {availableDoctors.map((doctor) => <option key={doctor.id} value={doctor.name}>{doctor.name}{doctor.specialization ? ` · ${doctor.specialization}` : ''}</option>)}
+              <option value="">Assign later</option>
+              {availableDoctors.map((doctor) => <option key={doctor.id} value={doctor.id}>{doctor.name}{doctor.specialization ? ` · ${doctor.specialization}` : ''}</option>)}
             </select>
           </Field>
           <Field label="Priority" name="priority"><select name="priority" className="h-11 w-full rounded-xl border border-line px-3 text-sm"><option>Normal</option><option>Priority</option><option>Emergency</option></select></Field>
@@ -616,7 +785,7 @@ export function HospitalAppointmentsPage() {
           <Field label="Time" name="time" type="time"><input required type="time" name="time" className="h-11 w-full rounded-xl border border-line px-3 text-sm" /></Field>
           <Field label="Reason" name="reason" required={false}><input name="reason" className="h-11 w-full rounded-xl border border-line px-3 text-sm sm:col-span-2" /></Field>
           <label className="text-sm font-bold sm:col-span-2">Notes<textarea name="notes" className="mt-2 h-24 w-full rounded-xl border border-line px-3 py-3 text-sm" /></label>
-          <button type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white sm:col-span-2">Create pending appointment</button>
+          <button disabled={departments.length === 0} type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white disabled:opacity-50 sm:col-span-2">Create pending appointment</button>{departments.length === 0 && <p className="text-xs text-ink/55 sm:col-span-2">A department must be created before scheduling an appointment.</p>}
         </form>
       </Modal>}
     </>
@@ -625,103 +794,154 @@ export function HospitalAppointmentsPage() {
 
 export function HospitalStaffPage() {
   const [tab, setTab] = useState('Doctors')
-  const [staff, setStaff] = useStoredState<HospitalStaffMember[]>('medifile-hospital-staff', initialStaff)
-  const [doctorProfile, setDoctorProfile] = useStoredState('medifile-doctor-profile', { fullName: 'Dr. Sarah Johnson', availability: 'Available' })
-  const [requests, setRequests] = useStoredState('medifile-hospital-link-requests', initialLinkRequests)
-  const [departments, setDepartments] = useStoredState<HospitalDepartment[]>('medifile-hospital-departments', initialDepartments)
-  const [doctorLinks, setDoctorLinks] = useStoredState<DoctorHospitalLink[]>(doctorHospitalLinksKey, [])
-  const [inviteOpen, setInviteOpen] = useState(false)
+  const [staff, setStaff] = useState<HospitalStaffMember[]>([])
+  const [departments, setDepartments] = useState<HospitalDepartment[]>([])
+  const [staffInviteOpen, setStaffInviteOpen] = useState(false)
+  const [staffInviteError, setStaffInviteError] = useState('')
+  const [staffInviteUrl, setStaffInviteUrl] = useState('')
+  const [staffInviteCopied, setStaffInviteCopied] = useState(false)
+  const [departmentOpen, setDepartmentOpen] = useState(false)
   const [selectedDepartment, setSelectedDepartment] = useState<HospitalDepartment | null>(null)
   const [expandedStaffId, setExpandedStaffId] = useState<string | null>(null)
   const [departmentError, setDepartmentError] = useState('')
   const [doctorCode, setDoctorCode] = useState('')
   const [linkError, setLinkError] = useState('')
   const [scanOpen, setScanOpen] = useState(false)
-  const { activeHospitalId, hospitalMemberships } = useAuth()
-  const currentHospital = hospitalMemberships.find((item) => item.hospitalId === activeHospitalId) ?? hospitalMemberships[0]
-  const hospitalId = activeHospitalId ?? 'hospital-city-general'
-  const hospitalName = currentHospital?.hospitalName ?? 'City General Hospital'
-  const tabs = ['Doctors', 'Nurses', 'Paramedical Staff', 'Link requests']
+  const { activeHospitalId } = useAuth()
+  const hospitalId = activeHospitalId ?? ''
+  const tabs = ['Doctors', 'Nurses', 'Paramedical Staff', 'Departments']
   const visible = staff.filter((item) => tab === 'Doctors' ? item.role === 'doctor' : tab === 'Nurses' ? item.role === 'nurse' : tab === 'Paramedical Staff' ? item.role === 'paramedical' : false)
 
-  function isStaffActive(item: HospitalStaffMember) {
-    return item.active && (item.name !== doctorProfile.fullName || doctorProfile.availability === 'Available')
-  }
+  useEffect(() => {
+    let active = true
+    if (!activeHospitalId) {
+      setStaff([])
+      return () => { active = false }
+    }
+    Promise.all([listHospitalDoctors(activeHospitalId), listHospitalNursingStaff(activeHospitalId)])
+      .then(([doctors, nonDoctors]) => {
+        if (!active) return
+        setStaff([
+          ...doctors.map(mapHospitalDoctor),
+          ...nonDoctors.map((member): HospitalStaffMember => ({
+            id: member.id,
+            name: member.fullName,
+            email: member.email,
+            role: member.role,
+            department: member.department,
+            detail: member.role === 'nurse' ? 'Nursing staff' : 'Paramedical staff',
+            active: member.isActive,
+          })),
+        ])
+      })
+      .catch((cause) => setLinkError(cause instanceof Error ? cause.message : 'Could not load hospital staff.'))
+    return () => { active = false }
+  }, [activeHospitalId])
 
-  function toggleStaff(item: HospitalStaffMember) {
-    if (item.role === 'doctor' && item.name === doctorProfile.fullName) {
-      setDoctorProfile({ ...doctorProfile, availability: isStaffActive(item) ? 'Offline' : 'Available' })
-    } else {
-      setStaff(staff.map((member) => member.id === item.id ? { ...member, active: !member.active } : member))
+  useEffect(() => {
+    let active = true
+    if (!activeHospitalId) {
+      setDepartments([])
+      return () => { active = false }
+    }
+    listHospitalDepartments(activeHospitalId)
+      .then((rows) => { if (active) setDepartments(rows) })
+      .catch((cause) => setDepartmentError(cause instanceof Error ? cause.message : 'Could not load hospital departments.'))
+    return () => { active = false }
+  }, [activeHospitalId])
+
+  async function toggleStaff(item: HospitalStaffMember) {
+    if (item.role === 'doctor') {
+      if (!hospitalId) return
+      try {
+        await unlinkDoctorFromHospital(item.id, hospitalId)
+        setStaff((current) => current.filter((member) => member.id !== item.id))
+        setLinkError('')
+      } catch (cause) {
+        setLinkError(cause instanceof Error ? cause.message : 'Could not unlink this doctor.')
+      }
+    } else if (hospitalId) {
+      try {
+        await setHospitalStaffActive({ hospitalId, profileId: item.id, active: false })
+        setStaff((current) => current.filter((member) => member.id !== item.id))
+        setLinkError('')
+      } catch (cause) {
+        setLinkError(cause instanceof Error ? cause.message : 'Could not remove this staff member.')
+      }
     }
     clearDashboardOverrides()
   }
 
-  function invite(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const data = new FormData(event.currentTarget)
-    const name = String(data.get('name')).trim()
-    const role = String(data.get('role')) as HospitalStaffMember['role']
-    const department = String(data.get('department'))
-    setStaff([...staff, {
-      id: String(Date.now()),
-      name,
-      email: String(data.get('email')).trim(),
-      role,
-      department,
-      detail: `${role === 'doctor' ? 'Doctor' : role === 'nurse' ? 'Nursing staff' : 'Paramedical staff'} · ${department}`,
-      active: true,
-      qualification: role === 'doctor' ? String(data.get('qualification')).trim() : undefined,
-      specialization: role === 'doctor' ? String(data.get('specialization')).trim() : undefined,
-      experience: role === 'doctor' ? String(data.get('experience')) : undefined,
-    }])
-    clearDashboardOverrides()
-    setInviteOpen(false)
-    setTab(role === 'doctor' ? 'Doctors' : role === 'nurse' ? 'Nurses' : 'Paramedical Staff')
-  }
-
-  function updateRequest(id: number, status: HospitalLinkRequest['status']) {
-    setRequests(requests.map((request) => request.id === id ? { ...request, status } : request))
-  }
-
-  function linkDoctor(code = doctorCode) {
-    const shared = findDoctorProfileShareCode(code)
-    if (!shared) {
-      setLinkError('This doctor code is invalid or expired. Ask the doctor to generate a new five-minute code.')
+  async function linkDoctor(code = doctorCode) {
+    if (!hospitalId) {
+      setLinkError('Select a verified hospital before linking a doctor.')
       return
     }
-
-    const profile = shared.profile
-    const existing = staff.find((item) => item.role === 'doctor' && item.name.toLowerCase() === profile.fullName.toLowerCase())
-    const doctor: HospitalStaffMember = {
-      id: existing?.id ?? `linked-${shared.code}`,
-      name: profile.fullName,
-      email: existing?.email ?? 'Shared doctor profile',
-      role: 'doctor',
-      department: profile.specialization || 'General',
-      detail: `${profile.qualification} · ${profile.specialization} · ${profile.experience} years`,
-      active: profile.availability === 'Available',
-      qualification: profile.qualification,
-      specialization: profile.specialization,
-      experience: profile.experience,
-      phone: profile.phone,
-      registrationNumber: profile.registrationNumber,
-      linkedCode: shared.code,
+    try {
+      await linkDoctorToHospital(code, hospitalId)
+      const [doctors, nonDoctors] = await Promise.all([
+        listHospitalDoctors(hospitalId),
+        listHospitalNursingStaff(hospitalId),
+      ])
+      setStaff([
+        ...doctors.map(mapHospitalDoctor),
+        ...nonDoctors.map((member): HospitalStaffMember => ({
+          id: member.id,
+          name: member.fullName,
+          email: member.email,
+          role: member.role,
+          department: member.department,
+          detail: member.role === 'nurse' ? 'Nursing staff' : 'Paramedical staff',
+          active: member.isActive,
+        })),
+      ])
+      setTab('Doctors')
+      setDoctorCode('')
+      setLinkError('')
+    } catch (cause) {
+      setLinkError(cause instanceof Error ? cause.message : 'Could not link this doctor.')
     }
-    setStaff((current) => current.some((item) => item.id === doctor.id)
-      ? current.map((item) => item.id === doctor.id ? { ...item, ...doctor } : item)
-      : [...current, doctor])
-    setDoctorLinks((current) => [
-      ...current.filter((item) => item.hospitalId !== hospitalId),
-      { hospitalId, hospitalName },
-    ])
-    clearDashboardOverrides()
-    setTab('Doctors')
-    setDoctorCode('')
-    setLinkError('')
   }
 
-  function saveDepartment(event: React.FormEvent<HTMLFormElement>) {
+  async function inviteStaff(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!hospitalId) {
+      setStaffInviteError('Select a verified hospital before inviting staff.')
+      return
+    }
+    const data = new FormData(event.currentTarget)
+    const role = String(data.get('role'))
+    const department = String(data.get('department'))
+    if (role !== 'nurse' && role !== 'paramedical') {
+      setStaffInviteError('Choose a supported staff role.')
+      return
+    }
+    try {
+      const token = await createHospitalStaffInvitation({
+        hospitalId,
+        email: String(data.get('email')).trim(),
+        role,
+        department,
+      })
+      setStaffInviteUrl(`${window.location.origin}/hospital/invite/${token}`)
+      setStaffInviteCopied(false)
+      setStaffInviteError('')
+    } catch (cause) {
+      setStaffInviteError(cause instanceof Error ? cause.message : 'Could not create the staff invitation.')
+    }
+  }
+
+  async function copyStaffInvite() {
+    try {
+      await navigator.clipboard.writeText(staffInviteUrl)
+      setStaffInviteCopied(true)
+      setStaffInviteError('')
+    } catch (cause) {
+      setStaffInviteError(cause instanceof Error ? cause.message : 'Could not copy the invitation link; select and copy it manually.')
+    }
+  }
+
+  async function saveDepartment(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!selectedDepartment) return
     const data = new FormData(event.currentTarget)
@@ -731,20 +951,51 @@ export function HospitalStaffPage() {
       setDepartmentError('Occupied beds cannot exceed the department’s total beds.')
       return
     }
-    setDepartments(departments.map((item) => item.name === selectedDepartment.name ? { ...item, beds, occupied } : item))
+    try {
+      await updateHospitalDepartment({ id: selectedDepartment.id, beds, occupied })
+      setDepartments((current) => current.map((item) => item.id === selectedDepartment.id ? { ...item, beds, occupied } : item))
+    } catch (cause) {
+      setDepartmentError(cause instanceof Error ? cause.message : 'Could not update department bed capacity.')
+      return
+    }
     clearDashboardOverrides()
     setDepartmentError('')
     setSelectedDepartment(null)
   }
 
+  async function addDepartment(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!hospitalId) return
+    const data = new FormData(event.currentTarget)
+    const name = String(data.get('name')).trim()
+    const beds = Number(data.get('beds'))
+    const occupied = Number(data.get('occupied'))
+    if (!name) {
+      setDepartmentError('Department name is required.')
+      return
+    }
+    if (occupied > beds) {
+      setDepartmentError('Occupied beds cannot exceed the department’s total beds.')
+      return
+    }
+    try {
+      await createHospitalDepartment({ hospitalId, name, beds, occupied })
+      setDepartments(await listHospitalDepartments(hospitalId))
+      setDepartmentError('')
+      setDepartmentOpen(false)
+    } catch (cause) {
+      setDepartmentError(cause instanceof Error ? cause.message : 'Could not create department.')
+    }
+  }
+
   return (
     <>
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"><div><h1 className="text-2xl font-extrabold">Staff management</h1><p className="mt-1 text-sm text-ink/55">Manage staff availability and doctor details. Bed status is managed from the hospital dashboard.</p></div><button type="button" onClick={() => setInviteOpen(true)} className="h-11 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">Add staff</button></div>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"><div><h1 className="text-2xl font-extrabold">Staff management</h1><p className="mt-1 text-sm text-ink/55">Manage linked doctors, invited staff and hospital departments.</p></div>{tab === 'Departments' ? <button type="button" onClick={() => { setDepartmentError(''); setDepartmentOpen(true) }} className="h-11 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">Add department</button> : tab === 'Doctors' ? <button type="button" onClick={() => setScanOpen(true)} className="h-11 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">Link doctor QR</button> : <button type="button" onClick={() => { setStaffInviteError(''); setStaffInviteCopied(false); setStaffInviteOpen(true) }} className="h-11 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">Invite staff</button>}</div>
       <div className="mt-7 flex gap-2 overflow-x-auto border-b border-line">{tabs.map((item) => <button type="button" key={item} onClick={() => setTab(item)} className={`shrink-0 border-b-2 px-3 pb-3 text-sm font-bold ${tab === item ? 'border-accent-dark text-accent-dark' : 'border-transparent text-ink/50'}`}>{item}</button>)}</div>
       <section className="mt-5 rounded-xl border border-line bg-white p-5">
         <div className="flex items-center gap-3">
           <span className="grid h-10 w-10 place-items-center rounded-full bg-accent/10 text-accent-dark"><Link2 size={18} /></span>
-          <div><h2 className="font-extrabold">Link a doctor profile</h2><p className="mt-1 text-xs text-ink/55">Scan or enter the doctor’s five-minute share code. Links are stored locally in this preview.</p></div>
+          <div><h2 className="font-extrabold">Link a doctor profile</h2><p className="mt-1 text-xs text-ink/55">Scan the doctor’s active five-minute share QR to add their profile to this hospital.</p></div>
         </div>
         <div className="mt-4 flex flex-col gap-3 sm:flex-row">
           <input value={doctorCode} onChange={(event) => { setDoctorCode(event.target.value); setLinkError('') }} aria-label="Doctor profile code" placeholder="DOC-…" className="h-11 flex-1 rounded-xl border border-line px-3 text-sm" />
@@ -752,47 +1003,113 @@ export function HospitalStaffPage() {
           <button type="button" onClick={() => linkDoctor()} className="h-11 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">Link doctor</button>
         </div>
         {linkError && <p role="alert" className="mt-3 text-sm text-error">{linkError}</p>}
-        <p className="mt-3 text-xs text-ink/50">{doctorLinks.some((item) => item.hospitalId === hospitalId) ? `This hospital has ${staff.filter((item) => item.role === 'doctor' && item.linkedCode).length} linked doctor profile(s).` : 'No doctor profile has been linked to this hospital yet.'}</p>
+        <p className="mt-3 text-xs text-ink/50">{staff.filter((item) => item.role === 'doctor').length ? `This hospital has ${staff.filter((item) => item.role === 'doctor').length} linked doctor profile(s).` : 'No doctor profile has been linked to this hospital yet.'}</p>
       </section>
-      {tab === 'Departments' ? <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{departments.map((department) => <article key={department.name} className="rounded-xl border border-line bg-white p-5"><Building2 size={20} className="text-accent-dark" /><h2 className="mt-4 font-extrabold">{department.name}</h2><p className="mt-1 text-sm text-ink/55">{department.occupied} occupied · {department.beds - department.occupied} available of {department.beds}</p><button type="button" onClick={() => { setDepartmentError(''); setSelectedDepartment(department) }} className="mt-4 inline-flex items-center gap-2 text-xs font-bold text-accent-dark"><Pencil size={14} /> Edit bed status</button></article>)}</div> : tab === 'Link requests' ? <div className="mt-5 grid gap-4">{requests.map((request) => <article key={request.id} className="flex flex-col gap-4 rounded-xl border border-line bg-white p-5 sm:flex-row sm:items-center"><div className="grid h-11 w-11 place-items-center rounded-full bg-accent-dark text-xs font-bold text-white">{request.name.split(' ').map((part) => part[0]).join('').slice(0, 3)}</div><div className="flex-1"><h2 className="font-extrabold">{request.name}</h2><p className="mt-1 text-sm text-ink/55">{request.qualification}</p></div><p className="text-xs text-ink/45">{request.action}</p>{request.status === 'Pending' ? <div className="flex gap-2"><button type="button" onClick={() => updateRequest(request.id, 'Accepted')} className="h-9 rounded-lg bg-accent-dark px-3 text-xs font-bold text-white">Approve</button><button type="button" onClick={() => updateRequest(request.id, 'Declined')} className="h-9 rounded-lg border border-line px-3 text-xs font-bold">Decline</button></div> : <span className={`rounded-full px-2 py-1 text-xs font-bold ${request.status === 'Accepted' ? 'bg-success/10 text-success' : 'bg-error/10 text-error'}`}>{request.status}</span>}</article>)}</div> : visible.length === 0 ? <div className="mt-5"><EmptyState title={`No ${tab.toLowerCase()} found`} detail="Add staff to populate this section." /></div> : tab === 'Doctors' ? <div className="mt-5 grid gap-3">{visible.map((item) => { const active = isStaffActive(item); return <article key={item.id} className="overflow-hidden rounded-xl border border-line bg-white"><div className="flex items-center gap-4 p-4"><button type="button" onClick={() => setExpandedStaffId(expandedStaffId === item.id ? null : item.id)} aria-expanded={expandedStaffId === item.id} className="flex min-w-0 flex-1 items-center gap-3 text-left"><span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent-dark text-xs font-extrabold text-white">{item.name.split(' ').map((part) => part[0]).join('').slice(0, 3)}</span><span className="min-w-0"><span className="block font-extrabold">{item.name}</span><span className="mt-1 block text-xs text-ink/55">{item.specialization ?? item.department} · {item.experience ?? '—'} years</span></span></button><span className={`rounded-full px-2 py-1 text-xs font-bold ${active ? 'bg-success/10 text-success' : 'bg-surface text-ink/45'}`}>{active ? 'Active' : 'Inactive'}</span><button type="button" onClick={() => toggleStaff(item)} className="text-xs font-bold text-accent-dark">{active ? 'Deactivate' : 'Reactivate'}</button></div>{expandedStaffId === item.id && <div className="grid gap-2 border-t border-line bg-surface/50 p-4 text-sm sm:grid-cols-2"><p><b>Specialty:</b> {item.specialization ?? item.department}</p><p><b>Qualification:</b> {item.qualification ?? item.detail.split(' · ')[0]}</p><p><b>Experience:</b> {item.experience ? `${item.experience} years` : 'Not provided'}</p><p><b>Department:</b> {item.department}</p><p className="sm:col-span-2"><b>Email:</b> {item.email}</p></div>}</article>})}</div> : <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{visible.map((item) => <article key={item.id} className="rounded-xl border border-line bg-white p-5"><h2 className="font-extrabold">{item.name}</h2><p className="mt-1 text-sm text-ink/55">{item.detail}</p><p className="mt-1 text-xs text-ink/45">{item.email}</p><div className="mt-4 flex items-center justify-between"><span className={`rounded-full px-2 py-1 text-xs font-bold ${item.active ? 'bg-success/10 text-success' : 'bg-surface text-ink/45'}`}>{item.active ? 'Active' : 'Inactive'}</span><button type="button" onClick={() => { setStaff(staff.map((member) => member.id === item.id ? { ...member, active: !member.active } : member)); clearDashboardOverrides() }} className="text-xs font-bold text-accent-dark">{item.active ? 'Deactivate' : 'Reactivate'}</button></div></article>)}</div>}
-      {inviteOpen && <Modal title="Add staff member" onClose={() => setInviteOpen(false)}><form onSubmit={invite} className="grid gap-4"><label className="text-sm font-bold">Full name<input required name="name" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Email address<input required type="email" name="email" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Staff role<select name="role" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm"><option value="doctor">Doctor</option><option value="nurse">Nurse</option><option value="paramedical">Paramedical staff</option></select></label><label className="text-sm font-bold">Department<select name="department" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm">{departments.map((department) => <option key={department.name}>{department.name}</option>)}</select></label><label className="text-sm font-bold">Qualification<input name="qualification" placeholder="MBBS, MD" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Specialty<input name="specialization" placeholder="Cardiology" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Experience (years)<input name="experience" type="number" min="0" defaultValue="0" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><button type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white">Save staff member</button></form></Modal>}
+      {tab === 'Departments' ? (
+        <div className="mt-5">
+          <p role="alert" className={departmentError ? 'mb-4 text-sm text-error' : 'hidden'}>{departmentError}</p>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {departments.map((department) => (
+              <article key={department.id} className="rounded-xl border border-line bg-white p-5">
+                <Building2 size={20} className="text-accent-dark" />
+                <h2 className="mt-4 font-extrabold">{department.name}</h2>
+                <p className="mt-1 text-sm text-ink/55">{department.occupied} occupied · {department.beds - department.occupied} available of {department.beds}</p>
+                <button type="button" onClick={() => { setDepartmentError(''); setSelectedDepartment(department) }} className="mt-4 inline-flex items-center gap-2 text-xs font-bold text-accent-dark"><Pencil size={14} /> Edit bed status</button>
+              </article>
+            ))}
+          </div>
+          {departments.length === 0 && <p className="mt-5 text-sm text-ink/55">No departments yet. Add one to configure beds and schedule appointments.</p>}
+        </div>
+      ) : visible.length === 0 ? (
+        <div className="mt-5">
+          <EmptyState title={`No ${tab.toLowerCase()} found`} detail={tab === 'Doctors' ? 'Link a doctor profile using a secure QR code.' : 'No active staff members in this section yet.'} />
+        </div>
+      ) : tab === 'Doctors' ? (
+        <div className="mt-5 grid gap-3">
+          {visible.map((item) => (
+            <article key={item.id} className="overflow-hidden rounded-xl border border-line bg-white">
+              <div className="flex items-center gap-4 p-4">
+                <button type="button" onClick={() => setExpandedStaffId(expandedStaffId === item.id ? null : item.id)} aria-expanded={expandedStaffId === item.id} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent-dark text-xs font-extrabold text-white">{item.name.split(' ').map((part) => part[0]).join('').slice(0, 3)}</span>
+                  <span className="min-w-0"><span className="block font-extrabold">{item.name}</span><span className="mt-1 block text-xs text-ink/55">{item.specialization ?? item.department} · {item.experience ?? '—'} years</span></span>
+                </button>
+                <span className="rounded-full bg-success/10 px-2 py-1 text-xs font-bold text-success">Active</span>
+                <button type="button" onClick={() => void toggleStaff(item)} className="text-xs font-bold text-accent-dark">Unlink</button>
+              </div>
+              {expandedStaffId === item.id && <div className="grid gap-2 border-t border-line bg-surface/50 p-4 text-sm sm:grid-cols-2"><p><b>Specialty:</b> {item.specialization ?? item.department}</p><p><b>Qualification:</b> {item.qualification ?? item.detail.split(' · ')[0]}</p><p><b>Experience:</b> {item.experience ? `${item.experience} years` : 'Not provided'}</p><p><b>Department:</b> {item.department}</p><p className="sm:col-span-2"><b>Email:</b> {item.email}</p></div>}
+            </article>
+          ))}
+        </div>
+      ) : (
+        <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {visible.map((item) => (
+            <article key={item.id} className="rounded-xl border border-line bg-white p-5">
+              <h2 className="font-extrabold">{item.name}</h2>
+              <p className="mt-1 text-sm text-ink/55">{item.detail} · {item.department}</p>
+              <p className="mt-1 text-xs text-ink/45">{item.email}</p>
+              <div className="mt-4 flex items-center justify-between">
+                <span className="rounded-full bg-success/10 px-2 py-1 text-xs font-bold text-success">Active</span>
+                <button type="button" onClick={() => void toggleStaff(item)} className="text-xs font-bold text-accent-dark">Remove</button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+      {staffInviteOpen && <Modal title="Invite hospital staff" onClose={() => setStaffInviteOpen(false)}>{staffInviteUrl ? <div className="grid gap-4"><p className="text-sm leading-6 text-ink/65">Share this single-use link with the invited person. It expires in 72 hours and only works for the email address entered. The invitation is not emailed automatically.</p><input readOnly value={staffInviteUrl} aria-label="Staff invitation link" className="h-11 w-full rounded-xl border border-line px-3 text-xs" /><div className="flex flex-wrap gap-3"><button type="button" onClick={() => void copyStaffInvite()} className="h-10 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">{staffInviteCopied ? 'Copied' : 'Copy link'}</button><button type="button" onClick={() => { setStaffInviteUrl(''); setStaffInviteError(''); setStaffInviteCopied(false) }} className="h-10 rounded-xl border border-line px-4 text-sm font-bold">Invite another</button></div>{staffInviteError && <p role="alert" className="text-sm text-error">{staffInviteError}</p>}</div> : <form onSubmit={inviteStaff} className="grid gap-4"><label className="text-sm font-bold">Work email<input required type="email" name="email" autoComplete="email" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Staff role<select required name="role" defaultValue={tab === 'Nurses' ? 'nurse' : 'paramedical'} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm"><option value="nurse">Nurse</option><option value="paramedical">Paramedical staff</option></select></label><label className="text-sm font-bold">Department<select required name="department" defaultValue="" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm"><option value="" disabled>Select a department</option>{departments.map((department) => <option key={department.id} value={department.name}>{department.name}</option>)}</select></label><p className="text-xs leading-5 text-ink/55">The invitee must sign in with this email. Existing patient accounts with saved health data cannot be converted to staff accounts.</p>{departments.length === 0 && <p className="text-sm text-error">Create a department before sending a staff invitation.</p>}{staffInviteError && <p role="alert" className="text-sm text-error">{staffInviteError}</p>}<button disabled={departments.length === 0} type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white disabled:opacity-50">Create invitation link</button></form>}</Modal>}
       {scanOpen && <Modal title="Scan doctor profile code" onClose={() => setScanOpen(false)}><QrScanner instructions="Allow camera access and hold the doctor’s five-minute profile QR code inside the frame." onScan={(code) => { setDoctorCode(code); setLinkError(''); setScanOpen(false) }} /></Modal>}
       {selectedDepartment && <Modal title={`Edit ${selectedDepartment.name} bed status`} onClose={() => setSelectedDepartment(null)}><form onSubmit={saveDepartment} className="grid gap-4"><label className="text-sm font-bold">Total beds<input required min="0" step="1" type="number" name="beds" defaultValue={selectedDepartment.beds} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Occupied beds<input required min="0" step="1" type="number" name="occupied" defaultValue={selectedDepartment.occupied} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label>{departmentError && <p role="alert" className="text-sm text-error">{departmentError}</p>}<button type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white">Save bed status</button></form><p className="mt-3 text-xs text-ink/55">Assigned staff: {staff.filter((item) => item.department === selectedDepartment.name).map((item) => item.name).join(', ') || 'None'}</p></Modal>}
+      {departmentOpen && <Modal title="Add department" onClose={() => setDepartmentOpen(false)}><form onSubmit={addDepartment} className="grid gap-4"><label className="text-sm font-bold">Department name<input required name="name" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Total beds<input required min="0" step="1" type="number" name="beds" defaultValue="0" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Occupied beds<input required min="0" step="1" type="number" name="occupied" defaultValue="0" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label>{departmentError && <p role="alert" className="text-sm text-error">{departmentError}</p>}<button type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white">Create department</button></form></Modal>}
     </>
   )
 }
 
 export function HospitalProfilePage() {
-  const { hospitalMemberships, activeHospitalId } = useAuth()
-  const membership = hospitalMemberships.find((item) => item.hospitalId === activeHospitalId) ?? hospitalMemberships[0]
-  const [hospital, setHospital] = useStoredState('medifile-hospital-profile', {
-    name: membership?.hospitalName ?? 'City General Hospital',
-    registration_number: 'CGH-REG-2026-018',
-    address: '24 Central Avenue, Mumbai',
-    phone: '+91 98765 43210',
-    email: 'admin@citygeneral.example',
-    website: '',
-    status: 'verified',
-  })
+  const { activeHospitalId } = useAuth()
+  const [hospital, setHospital] = useState<Awaited<ReturnType<typeof getHospitalProfile>> | null>(null)
   const [saved, setSaved] = useState(false)
-  const [documentNames, setDocumentNames] = useState<string[]>([])
+  const [profileError, setProfileError] = useState('')
+  const [loading, setLoading] = useState(true)
 
-  function save(event: React.FormEvent<HTMLFormElement>) {
+  useEffect(() => {
+    let active = true
+    if (!activeHospitalId) {
+      setProfileError('No active hospital selected.')
+      setLoading(false)
+      return () => { active = false }
+    }
+    getHospitalProfile(activeHospitalId)
+      .then((profile) => { if (active) setHospital(profile) })
+      .catch((cause) => { if (active) setProfileError(cause instanceof Error ? cause.message : 'Could not load the hospital profile.') })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [activeHospitalId])
+
+  async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!activeHospitalId || !hospital) return
     const data = new FormData(event.currentTarget)
-    setHospital({
-      ...hospital,
-      name: String(data.get('name')).trim(),
-      address: String(data.get('address')).trim(),
-      phone: String(data.get('phone')).trim(),
-      email: String(data.get('email')).trim(),
-      website: String(data.get('website')).trim(),
-    })
-    setSaved(true)
+    try {
+      const updated = await saveHospitalProfile({
+        hospitalId: activeHospitalId,
+        name: String(data.get('name')).trim(),
+        address: String(data.get('address')).trim(),
+        phone: String(data.get('phone')).trim(),
+        email: String(data.get('email')).trim(),
+        website: String(data.get('website')).trim(),
+      })
+      setHospital(updated)
+      setProfileError('')
+      setSaved(true)
+    } catch (cause) {
+      setProfileError(cause instanceof Error ? cause.message : 'Could not save the hospital profile.')
+      setSaved(false)
+    }
   }
   return (
     <>
       <div><h1 className="text-2xl font-extrabold">Hospital profile</h1><p className="mt-1 text-sm text-ink/55">Basic information, verification and settings.</p></div>
+      {loading && <p role="status" className="mt-5 text-sm text-ink/55">Loading hospital profile...</p>}
+      {profileError && <p role="alert" className="mt-5 rounded-lg bg-error/5 p-3 text-sm text-error">{profileError}</p>}
       {hospital && (
         <div className="mt-7 grid gap-5 lg:grid-cols-[280px_1fr]">
           <aside className="rounded-xl border border-line bg-white p-5">
@@ -803,7 +1120,7 @@ export function HospitalProfilePage() {
             </div>
           </aside>
           <section className="rounded-xl border border-line bg-white p-5 sm:p-7">
-            {saved && <p className="mb-5 rounded-xl border border-success/30 bg-success/5 px-4 py-3 text-sm font-bold text-success">Profile saved locally for this browser preview.</p>}
+            {saved && <p role="status" className="mb-5 rounded-xl border border-success/30 bg-success/5 px-4 py-3 text-sm font-bold text-success">Hospital profile saved.</p>}
             <form onSubmit={save} className="grid gap-5 sm:grid-cols-2">
               <Field label="Hospital name" name="name"><input name="name" required defaultValue={hospital.name} className="h-11 w-full rounded-xl border border-line px-3 text-sm" /></Field>
               <Field label="Registration number" name="registration_number" required={false}><input name="registration_number" readOnly defaultValue={hospital.registration_number} className="h-11 w-full rounded-xl border border-line bg-surface px-3 text-sm" /></Field>
@@ -811,7 +1128,6 @@ export function HospitalProfilePage() {
               <Field label="Phone" name="phone" required={false}><input name="phone" type="tel" defaultValue={hospital.phone ?? ''} className="h-11 w-full rounded-xl border border-line px-3 text-sm" /></Field>
               <Field label="Email" name="email" required={false}><input name="email" type="email" defaultValue={hospital.email ?? ''} className="h-11 w-full rounded-xl border border-line px-3 text-sm" /></Field>
               <Field label="Hospital website" name="website" required={false}><input name="website" type="url" defaultValue={hospital.website} placeholder="https://" className="h-11 w-full rounded-xl border border-line px-3 text-sm" /></Field>
-              <label className="text-sm font-bold sm:col-span-2">Verification documents<span className="mt-2 flex min-h-28 cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-line px-4 py-5 text-center text-ink/55"><Upload size={20} /><span className="mt-2 block text-xs">Choose files for this preview (not uploaded)</span>{documentNames.length > 0 && <span className="mt-2 block text-xs font-bold text-ink/70">{documentNames.join(', ')}</span>}<input type="file" multiple accept=".pdf,.png,.jpg,.jpeg" onChange={(event) => setDocumentNames(Array.from(event.currentTarget.files ?? []).map((file) => file.name))} className="sr-only" /></span></label>
               <button type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white sm:col-span-2">Save hospital profile</button>
             </form>
           </section>

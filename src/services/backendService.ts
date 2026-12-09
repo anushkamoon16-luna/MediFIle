@@ -23,13 +23,22 @@ export async function createAccessRequest(input: {
   purpose: string
   categories: AccessCategory[]
   durationHours: number
+  hospitalId?: string
 }) {
-  const { data, error } = await supabase.rpc('create_access_request', {
-    patient: input.patientProfileId,
-    purpose: input.purpose,
-    categories: input.categories,
-    hours: input.durationHours,
-  })
+  const { data, error } = input.hospitalId
+    ? await supabase.rpc('create_hospital_access_request', {
+      patient: input.patientProfileId,
+      purpose: input.purpose,
+      categories: input.categories,
+      hours: input.durationHours,
+      hospital: input.hospitalId,
+    })
+    : await supabase.rpc('create_access_request', {
+      patient: input.patientProfileId,
+      purpose: input.purpose,
+      categories: input.categories,
+      hours: input.durationHours,
+    })
   if (error) throw error
   return data
 }

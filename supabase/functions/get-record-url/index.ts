@@ -1,6 +1,10 @@
 import { corsHeaders } from '../_shared/cors.ts'
 import { createAdminClient, requireUser } from '../_shared/auth.ts'
 
+declare const Deno: {
+  serve(handler: (req: Request) => Response | Promise<Response>): void
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
 
@@ -24,11 +28,13 @@ Deno.serve(async (req) => {
     }
     if (!allowed) throw new Error('Access denied')
 
-    await client.rpc('log_access', {
+    const { error: logError } = await client.rpc('log_access', {
       patient: record.owner_profile_id,
-      record: record.id,
+      record_id: record.id,
       action: 'record_viewed',
     })
+    
+        if (logError) throw logError
 
     const admin = createAdminClient()
     const { data, error: signedError } = await admin.storage

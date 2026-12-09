@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { CalendarDays, ChevronLeft, ChevronRight, Moon, Scale, X } from 'lucide-react'
+import { deleteDailySymptom, listDailySymptoms, saveDailySymptom } from '@/services/patientDataService'
 
 type TrackerData = {
   mood: string
@@ -14,14 +15,6 @@ type TrackerData = {
 
 const emptyTracker: TrackerData = {
   mood: '', symptoms: [], genitalHealth: '', weight: '', sleep: '', water: '', activity: '', notes: '',
-}
-
-function useStoredTracker() {
-  const [data, setData] = useState<Record<string, TrackerData>>(() => {
-    try { return JSON.parse(localStorage.getItem('medifile-daily-tracker') || '{}') } catch { return {} }
-  })
-  useEffect(() => localStorage.setItem('medifile-daily-tracker', JSON.stringify(data)), [data])
-  return [data, setData] as const
 }
 
 const moodOptions = ['Normal', 'Happy', 'Frisky', 'Mood swings', 'Angry']
@@ -43,23 +36,78 @@ function SelectionButton({ label, selected, onClick, compact = false }: { label:
 }
 
 export default function SymptomTrackerPage() {
-  const [trackers, setTrackers] = useStoredTracker()
+  const [trackers, setTrackers] = useState<Record<string, TrackerData>>({})
   const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().slice(0, 10))
-  const [entry, setEntry] = useState<TrackerData>(() => trackers[new Date().toISOString().slice(0, 10)] || emptyTracker)
+  const entry = trackers[selectedDate] ?? emptyTracker
   const [saveMessage, setSaveMessage] = useState('')
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
 
-  useEffect(() => setEntry(trackers[selectedDate] || emptyTracker), [selectedDate, trackers])
+  useEffect(() => {
+    let active = true
+    listDailySymptoms()
+      .then((rows) => {
+        if (!active) return
+        setTrackers(Object.fromEntries(rows.map((row) => [row.recorded_at, {
+          mood: row.mood ?? '',
+          symptoms: row.symptom ? String(row.symptom).split(',').map((item: string) => item.trim()).filter(Boolean) : [],
+          genitalHealth: row.genital_health ?? '',
+          weight: row.weight_kg === null ? '' : String(row.weight_kg),
+          sleep: row.sleep_hours === null ? '' : String(row.sleep_hours),
+          water: row.water_ml === null ? '' : String(row.water_ml),
+          activity: row.activity ?? '',
+          notes: row.notes ?? '',
+        }])))
+      })
+      .catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : 'Could not load daily symptom entries.') })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [])
 
   function update(next: Partial<TrackerData>) {
     const updated = { ...entry, ...next }
-    setEntry(updated)
     setTrackers((current) => ({ ...current, [selectedDate]: updated }))
     setSaveMessage('')
+    setError('')
   }
 
-  function saveEntry() {
-    setTrackers((current) => ({ ...current, [selectedDate]: entry }))
-    setSaveMessage(`Symptoms saved for ${new Date(`${selectedDate}T12:00:00`).toLocaleDateString()}.`)
+  async function saveEntry() {
+    setSaving(true)
+    setError('')
+    try {
+      await saveDailySymptom({
+        recordedAt: selectedDate,
+        mood: entry.mood,
+        symptoms: entry.symptoms,
+        genitalHealth: entry.genitalHealth,
+        weight: entry.weight,
+        sleep: entry.sleep,
+        water: entry.water,
+        activity: entry.activity,
+        notes: entry.notes,
+      })
+      setSaveMessage(`Symptoms saved for ${new Date(`${selectedDate}T12:00:00`).toLocaleDateString()}.`)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not save daily symptoms.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function clearDay() {
+    setError('')
+    try {
+      await deleteDailySymptom(selectedDate)
+      setTrackers((current) => {
+        const next = { ...current }
+        delete next[selectedDate]
+        return next
+      })
+      setSaveMessage('')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not clear this day.')
+    }
   }
 
   function moveMonth(offset: number) {
@@ -114,7 +162,7 @@ export default function SymptomTrackerPage() {
 
       <section className="mt-7"><h2 className="text-lg font-extrabold">Notes</h2><textarea value={entry.notes} onChange={(event) => update({ notes: event.target.value })} placeholder="Add a note for this day..." className="mt-3 h-28 w-full resize-none rounded-xl border border-line bg-white p-4 text-sm outline-none focus:border-accent" /></section>
 
-      <div className="mt-7 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-white p-4"><div><p className="text-sm text-ink/55">Entries are kept on this device.</p>{saveMessage && <p role="status" className="mt-1 text-xs font-bold text-success">{saveMessage}</p>}</div><div className="flex gap-2"><button type="button" onClick={saveEntry} className="h-10 rounded-lg bg-accent-dark px-4 text-sm font-bold text-white">Save symptoms</button><button type="button" onClick={() => { setEntry(emptyTracker); setTrackers((current) => ({ ...current, [selectedDate]: emptyTracker })); setSaveMessage('') }} className="inline-flex h-10 items-center gap-2 rounded-lg border border-error px-3 text-sm font-bold text-error"><X size={15} /> Clear day</button></div></div>
+      <div className="mt-7 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-white p-4"><div><p className="text-sm text-ink/55">Entries are saved to your MediFile account.</p>{loading && <p role="status" className="mt-1 text-xs text-ink/45">Loading symptom entries...</p>}{error && <p role="alert" className="mt-1 text-xs text-error">{error}</p>}{saveMessage && <p role="status" className="mt-1 text-xs font-bold text-success">{saveMessage}</p>}</div><div className="flex gap-2"><button type="button" disabled={saving || loading} onClick={() => void saveEntry()} className="h-10 rounded-lg bg-accent-dark px-4 text-sm font-bold text-white disabled:opacity-50">{saving ? 'Saving…' : 'Save symptoms'}</button><button type="button" disabled={saving || loading} onClick={() => void clearDay()} className="inline-flex h-10 items-center gap-2 rounded-lg border border-error px-3 text-sm font-bold text-error disabled:opacity-50"><X size={15} /> Clear day</button></div></div>
     </div>
   </div>
 }
