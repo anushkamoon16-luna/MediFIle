@@ -1,0 +1,1 @@
+-- Hospital status must be decided by an authorized platform administrator.

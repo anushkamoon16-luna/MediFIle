@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router-dom'
+import type { User } from '@supabase/supabase-js'
 import { QRCodeSVG } from 'qrcode.react'
 import { ArrowLeft, Bell, Building2, CalendarDays, CheckCircle2, Copy, Eye, EyeOff, LockKeyhole, Mail, Menu, QrCode, RefreshCw, Search, Stethoscope, UserRound, Users, X } from 'lucide-react'
 import { signInWithPassword, signUpWithPassword } from '@/services/authService'
@@ -7,11 +8,11 @@ import { useAuth } from '@/contexts/AuthContext'
 import { supabase } from '@/lib/supabase'
 import { formatAppointmentDate, formatAppointmentTime, localDate, type DemoAppointment } from '@/lib/demoAppointments'
 import type { LocalNotification } from '@/lib/localNotifications'
-import { useSharedStoredState } from '@/lib/sharedStore'
 import { getDoctorProfile, registerDoctorProfile, saveDoctorProfile } from '@/services/profileService'
 import { createShareToken, revokeShareToken } from '@/services/sharingService'
 import { createDoctorRecord, getDoctorPatientSummary, listDoctorPatients, listMedicalRecords } from '@/services/patientDataService'
-import { listDoctorAppointments, updateHospitalAppointment } from '@/services/appointmentService'
+import type { ClinicalSummary } from '@/services/patientDataService'
+import { getDoctorAppointmentPatientSummary, listDoctorAppointmentNotifications, listDoctorAppointments, markDoctorNotificationRead, rescheduleDoctorAppointment, respondToHospitalAppointment } from '@/services/appointmentService'
 
 function Field({ label, name, type = 'text', required = true, children }: { label: string; name: string; type?: string; required?: boolean; children?: ReactNode }) {
   return <label className="block text-sm font-bold">{label}{children ? <span className="mt-2 block">{children}</span> : <input required={required} type={type} name={name} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm font-normal outline-none focus:border-accent" />}</label>
@@ -21,16 +22,19 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   return <div className="fixed inset-0 z-[100] grid place-items-center bg-ink/35 p-4" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section role="dialog" aria-modal="true" className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-line bg-white p-5 shadow-subtle sm:p-6"><div className="flex items-center justify-between"><h2 className="text-lg font-extrabold">{title}</h2><button type="button" onClick={onClose} className="grid h-9 w-9 place-items-center rounded-lg border border-line"><X size={18} /></button></div><div className="mt-5">{children}</div></section></div>
 }
 
-type DoctorAppointment = DemoAppointment
+type DoctorAppointment = DemoAppointment & {
+  hospitalId: string
+  doctorProfileId: string | null
+  patientProfileId: string | null
+  familyMemberId: string | null
+}
 
 type DoctorPatient = {
   name: string
   id: string
+  patientProfileId: string
+  familyMemberId: string | null
   expiresAt: string
-}
-
-function useStoredState<T>(key: string, initial: T) {
-  return useSharedStoredState(key, initial)
 }
 
 export function DoctorAuthPage({ mode }: { mode: 'login' | 'register' }) {
@@ -41,6 +45,19 @@ export function DoctorAuthPage({ mode }: { mode: 'login' | 'register' }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+
+  async function finishDoctorAuthentication(user: User) {
+    const metadata = user.user_metadata
+    if (!metadata?.doctor_registration_number) throw new Error('No doctor application is associated with this account.')
+    await registerDoctorProfile({
+      qualification: String(metadata.doctor_qualification ?? ''),
+      experienceYears: Number(metadata.doctor_experience ?? 0),
+      registrationNumber: String(metadata.doctor_registration_number),
+      specialization: String(metadata.doctor_specialization ?? ''),
+    })
+    await refresh()
+    navigate('/doctor')
+  }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -61,7 +78,7 @@ export function DoctorAuthPage({ mode }: { mode: 'login' | 'register' }) {
           metadata: { doctor_qualification: qualification, doctor_experience: experience, doctor_registration_number: registrationNumber, doctor_specialization: specialization },
         })
         if (!result.session) {
-          setNotice('Account created. Confirm your email, then log in to complete doctor profile setup.')
+          setNotice('Account created. Email confirmation is enabled for this project. Confirm your email, then log in to finish doctor profile setup.')
           return
         }
         await registerDoctorProfile({ qualification, experienceYears: experience, registrationNumber, specialization })
@@ -70,15 +87,9 @@ export function DoctorAuthPage({ mode }: { mode: 'login' | 'register' }) {
         await signInWithPassword(String(form.get('email')), String(form.get('password')))
         const { data: authData, error: authError } = await supabase.auth.getUser()
         if (authError) throw authError
-        const metadata = authData.user?.user_metadata
-        if (!metadata?.doctor_registration_number) throw new Error('No doctor application is associated with this account.')
-        await registerDoctorProfile({
-          qualification: String(metadata.doctor_qualification ?? ''),
-          experienceYears: Number(metadata.doctor_experience ?? 0),
-          registrationNumber: String(metadata.doctor_registration_number),
-          specialization: String(metadata.doctor_specialization ?? ''),
-        })
-        await refresh()
+        if (!authData.user) throw new Error('Could not load your doctor account.')
+        await finishDoctorAuthentication(authData.user)
+        return
       }
       navigate('/doctor')
     } catch (cause) {
@@ -103,11 +114,11 @@ export function DoctorAuthPage({ mode }: { mode: 'login' | 'register' }) {
               <Field label="Specialization" name="specialization"><input required name="specialization" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></Field>
             </>}
             <label className="block text-sm font-bold">Email address<span className="relative mt-2 block"><Mail className="absolute left-4 top-1/2 -translate-y-1/2 text-ink/35" size={18} /><input required type="email" name="email" autoComplete="email" className="h-11 w-full rounded-xl border border-line pl-11 pr-4 text-sm" /></span></label>
-            <label className="block text-sm font-bold">Password<span className="relative mt-2 block"><LockKeyhole className="absolute left-4 top-1/2 -translate-y-1/2 text-ink/35" size={18} /><input required minLength={8} type={showPassword ? 'text' : 'password'} name="password" autoComplete={isRegister ? 'new-password' : 'current-password'} className="h-11 w-full rounded-xl border border-line pl-11 pr-12 text-sm" /><button type="button" onClick={() => setShowPassword((value) => !value)} className="absolute right-3 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center text-ink/45">{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></span></label>
+            <label className="block text-sm font-bold">Password<span className="relative mt-2 block"><LockKeyhole className="absolute left-4 top-1/2 -translate-y-1/2 text-ink/35" size={18} /><input required minLength={8} type={showPassword ? 'text' : 'password'} name="password" autoComplete={isRegister ? 'new-password' : 'current-password'} className="h-11 w-full rounded-xl border border-line pl-11 pr-12 text-sm" /><button type="button" onClick={() => setShowPassword((value) => !value)} className="absolute right-3 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center text-ink/45" aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></span></label>
             {error && <p role="alert" className="rounded-xl border border-error/30 bg-error/5 px-4 py-3 text-sm font-bold text-error">{error}</p>}
-            {notice && <p role="status" className="rounded-xl border border-success/30 bg-success/5 px-4 py-3 text-sm font-bold text-success">{notice}</p>}
             <button disabled={busy} type="submit" className="h-12 w-full rounded-xl bg-accent-dark text-sm font-extrabold text-white disabled:opacity-60">{busy ? 'Please wait...' : isRegister ? 'Create doctor account' : 'Log in'}</button>
           </form>
+          {notice && <p role="status" className="mt-4 rounded-xl border border-success/30 bg-success/5 px-4 py-3 text-sm font-bold text-success">{notice}</p>}
           <p className="mt-7 text-center text-sm text-ink/55">{isRegister ? 'Already have an account?' : 'New doctor?'} <Link to={isRegister ? '/doctor/login' : '/doctor/register'} className="font-extrabold text-accent-dark">{isRegister ? 'Log in' : 'Register'}</Link></p>
         </div></section>
       </div>
@@ -119,49 +130,102 @@ export function DoctorLayout({ children }: { children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [selectedNotification, setSelectedNotification] = useState<LocalNotification | null>(null)
-  const [notifications, setNotifications] = useStoredState<LocalNotification[]>('medifile-doctor-notifications', [])
-  const { signOut } = useAuth()
+  const [notifications, setNotifications] = useState<LocalNotification[]>([])
+  const [notificationError, setNotificationError] = useState('')
+  const { signOut, userId } = useAuth()
   const navigation = [{ label: 'Dashboard', path: '/doctor', icon: CalendarDays }, { label: 'My Patients', path: '/doctor/patients', icon: Users }, { label: 'Profile', path: '/doctor/profile', icon: UserRound }]
   useEffect(() => {
-    function refreshNotifications() {
-      const saved = localStorage.getItem('medifile-doctor-notifications')
-      if (saved) setNotifications(JSON.parse(saved) as LocalNotification[])
+    if (!userId) return
+    let active = true
+    async function refreshNotifications() {
+      const rows = await listDoctorAppointmentNotifications()
+      if (!active) return
+      setNotifications(rows.map((item) => ({
+        id: item.id,
+        title: item.title,
+        detail: item.body,
+        time: new Date(item.created_at).toLocaleString(),
+        unread: item.read_at === null,
+      })))
     }
-    window.addEventListener('storage', refreshNotifications)
-    window.addEventListener('medifile-notifications-updated', refreshNotifications)
+    void refreshNotifications().catch((cause) => setNotificationError(cause instanceof Error ? cause.message : 'Could not load doctor notifications.'))
+    const channel = supabase.channel(`doctor-notifications-${userId}`)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'notifications',
+        filter: `recipient_profile_id=eq.${userId}`,
+      }, () => {
+        void refreshNotifications().catch((cause) => setNotificationError(cause instanceof Error ? cause.message : 'Could not refresh doctor notifications.'))
+      })
+      .subscribe()
+    const refreshTimer = window.setInterval(() => {
+      void refreshNotifications().catch((cause) => setNotificationError(cause instanceof Error ? cause.message : 'Could not refresh doctor notifications.'))
+    }, 30000)
     return () => {
-      window.removeEventListener('storage', refreshNotifications)
-      window.removeEventListener('medifile-notifications-updated', refreshNotifications)
+      active = false
+      window.clearInterval(refreshTimer)
+      void supabase.removeChannel(channel)
     }
-  }, [setNotifications])
+  }, [userId])
+  function openNotification(item: LocalNotification) {
+    setSelectedNotification(item)
+    if (!item.unread || typeof item.id !== 'string') return
+    setNotifications((current) => current.map((row) => row.id === item.id ? { ...row, unread: false } : row))
+    void markDoctorNotificationRead(item.id)
+      .then(() => setNotificationError(''))
+      .catch((cause) => setNotificationError(cause instanceof Error ? cause.message : 'Could not mark notification as read.'))
+  }
   return <div className="min-h-screen bg-[#FAFAFB] text-ink"><aside className="fixed inset-y-0 left-0 z-50 hidden w-64 border-r border-line bg-white md:block"><div className="flex h-24 items-center border-b border-line px-6"><Link to="/" className="flex items-center gap-2"><span className="grid h-9 w-9 place-items-center rounded-lg bg-accent-dark text-white"><Stethoscope size={19} /></span><div><p className="text-lg font-extrabold">MediFile</p><p className="mt-0.5 text-xs text-ink/45">Doctor Portal</p></div></Link></div><nav className="p-3">{navigation.map(({ label, path, icon: Icon }) => <NavLink key={path} to={path} end={path === '/doctor'} className={({ isActive }) => `mb-1 flex h-11 items-center gap-3 rounded-lg px-3 text-sm font-bold ${isActive ? 'bg-[#07091A] text-white' : 'text-ink/65 hover:bg-surface'}`}><Icon size={17} />{label}</NavLink>)}</nav></aside>
     {menuOpen && <><button type="button" className="fixed inset-0 z-[60] bg-ink/30 md:hidden" onClick={() => setMenuOpen(false)} /><aside className="fixed inset-y-0 left-0 z-[70] w-[280px] bg-white shadow-subtle md:hidden"><div className="flex h-20 items-center justify-between border-b border-line px-5"><Link to="/" className="flex items-center gap-2"><Stethoscope size={21} className="text-accent-dark" /><span className="font-extrabold">MediFile Doctor</span></Link><button type="button" onClick={() => setMenuOpen(false)} className="grid h-9 w-9 place-items-center rounded-lg border border-line"><X size={18} /></button></div><nav className="p-3">{navigation.map(({ label, path, icon: Icon }) => <NavLink key={path} to={path} end={path === '/doctor'} onClick={() => setMenuOpen(false)} className={({ isActive }) => `mb-1 flex h-11 items-center gap-3 rounded-lg px-3 text-sm font-bold ${isActive ? 'bg-[#07091A] text-white' : 'text-ink/65'}`}><Icon size={17} />{label}</NavLink>)}</nav></aside></>}
-    <div className="md:pl-64"><header className="sticky top-0 z-40 flex h-20 items-center justify-between border-b border-line bg-white px-5 lg:px-8"><button type="button" onClick={() => setMenuOpen(true)} className="grid h-10 w-10 place-items-center rounded-lg border border-line md:hidden"><Menu size={19} /></button><p className="hidden text-sm font-bold text-ink/55 sm:block">Doctor Portal</p><div className="flex items-center gap-2"><button type="button" onClick={() => setNotificationsOpen(true)} aria-label="Doctor notifications" className="relative grid h-10 w-10 place-items-center rounded-lg border border-line"><Bell size={18} />{notifications.some((item) => item.unread) && <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-error" />}</button><button type="button" onClick={() => void signOut()} className="h-10 rounded-lg bg-accent-dark px-3 text-xs font-bold text-white">Sign out</button></div></header><main className="p-5 lg:p-8">{children}{notificationsOpen && <Modal title="Doctor notifications" onClose={() => setNotificationsOpen(false)}>{notifications.length === 0 ? <p className="text-sm text-ink/55">No notifications yet.</p> : <div className="grid gap-3">{notifications.map((item) => <button type="button" key={item.id} onClick={() => { setSelectedNotification(item); setNotifications(notifications.map((row) => row.id === item.id ? { ...row, unread: false } : row)) }} className="flex w-full items-start gap-3 rounded-lg border border-line p-3 text-left hover:bg-surface"><Bell size={16} className="mt-1 shrink-0 text-accent-dark" /><span className="flex-1"><span className="block text-sm font-bold">{item.title}</span><span className="mt-1 block text-sm text-ink/55">{item.detail}</span></span><span className="text-xs text-ink/45">{item.time}</span></button>)}</div>}</Modal>}{selectedNotification && <Modal title={selectedNotification.title} onClose={() => setSelectedNotification(null)}><p className="text-sm leading-6 text-ink/65">{selectedNotification.detail}</p><p className="mt-4 text-xs text-ink/45">{selectedNotification.time}</p><button type="button" onClick={() => setSelectedNotification(null)} className="mt-5 h-10 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">Close</button></Modal>}</main></div></div>
+    <div className="md:pl-64"><header className="sticky top-0 z-40 flex h-20 items-center justify-between border-b border-line bg-white px-5 lg:px-8"><button type="button" onClick={() => setMenuOpen(true)} className="grid h-10 w-10 place-items-center rounded-lg border border-line md:hidden"><Menu size={19} /></button><p className="hidden text-sm font-bold text-ink/55 sm:block">Doctor Portal</p><div className="flex items-center gap-2"><button type="button" onClick={() => setNotificationsOpen(true)} aria-label="Doctor notifications" className="relative grid h-10 w-10 place-items-center rounded-lg border border-line"><Bell size={18} />{notifications.some((item) => item.unread) && <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-error" />}</button><button type="button" onClick={() => void signOut()} className="h-10 rounded-lg bg-accent-dark px-3 text-xs font-bold text-white">Sign out</button></div></header><main className="p-5 lg:p-8">{children}{notificationsOpen && <Modal title="Doctor notifications" onClose={() => setNotificationsOpen(false)}>{notificationError && <p role="alert" className="mb-3 text-sm text-error">{notificationError}</p>}{notifications.length === 0 ? <p className="text-sm text-ink/55">No notifications yet.</p> : <div className="grid gap-3">{notifications.map((item) => <button type="button" key={item.id} onClick={() => openNotification(item)} className="flex w-full items-start gap-3 rounded-lg border border-line p-3 text-left hover:bg-surface"><Bell size={16} className="mt-1 shrink-0 text-accent-dark" /><span className="flex-1"><span className="block text-sm font-bold">{item.title}</span><span className="mt-1 block text-sm text-ink/55">{item.detail}</span></span><span className="text-xs text-ink/45">{item.time}</span></button>)}</div>}</Modal>}{selectedNotification && <Modal title={selectedNotification.title} onClose={() => setSelectedNotification(null)}><p className="text-sm leading-6 text-ink/65">{selectedNotification.detail}</p><p className="mt-4 text-xs text-ink/45">{selectedNotification.time}</p>{notificationError && <p role="alert" className="mt-3 text-sm text-error">{notificationError}</p>}<Link to="/doctor" onClick={() => setSelectedNotification(null)} className="mt-5 inline-flex h-10 items-center rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">Open doctor schedule</Link></Modal>}</main></div></div>
 }
 
 export function DoctorDashboardPage() {
   const [hospitalFilter, setHospitalFilter] = useState('All linked hospitals')
   const [appointments, setAppointments] = useState<DoctorAppointment[]>([])
   const [rescheduling, setRescheduling] = useState<DoctorAppointment | null>(null)
+  const [historyAppointment, setHistoryAppointment] = useState<DoctorAppointment | null>(null)
+  const [patientSummary, setPatientSummary] = useState<ClinicalSummary | null>(null)
+  const [patientRecords, setPatientRecords] = useState<Array<{ date: string; title: string; description: string | null }>>([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyError, setHistoryError] = useState('')
   const [statusError, setStatusError] = useState('')
-  const { hospitalMemberships } = useAuth()
-  const [profile, setProfile] = useState({ fullName: '' })
+  const { hospitalMemberships, userId } = useAuth()
   const [loading, setLoading] = useState(true)
   const refreshAppointments = useCallback(async () => {
     setAppointments(await listDoctorAppointments())
   }, [])
   useEffect(() => {
     let active = true
-    Promise.all([getDoctorProfile(), listDoctorAppointments()])
-      .then(([doctor, rows]) => {
+    listDoctorAppointments()
+      .then((rows) => {
         if (!active) return
-        setProfile({ fullName: doctor.fullName })
         setAppointments(rows)
       })
       .catch((cause) => { if (active) setStatusError(cause instanceof Error ? cause.message : 'Could not load doctor appointments.') })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
   }, [])
+  useEffect(() => {
+      if (!userId) return
+      const refresh = () => {
+        void refreshAppointments().catch((cause) => setStatusError(cause instanceof Error ? cause.message : 'Could not refresh appointments.'))
+      }
+      const channel = supabase.channel(`doctor-appointments-${userId}`)
+        .on('postgres_changes', {
+          event: '*',
+          schema: 'public',
+          table: 'hospital_appointments',
+          filter: `doctor_profile_id=eq.${userId}`,
+        }, refresh)
+        .subscribe()
+      const refreshTimer = window.setInterval(refresh, 15000)
+      return () => {
+        window.clearInterval(refreshTimer)
+        void supabase.removeChannel(channel)
+      }
+  }, [refreshAppointments, userId])
   const linkedHospitalNames = hospitalMemberships.map((item) => item.hospitalName)
   const todayAppointments = appointments.filter((item) =>
     item.date === localDate(0)
@@ -182,12 +246,9 @@ export function DoctorDashboardPage() {
     [String(appointments.filter((item) => item.status === 'Accepted' && item.department.toLowerCase().includes('surgery')).length), 'Surgeries'],
   ]
 
-  async function updateStatus(id: string | number, status: DoctorAppointment['status']) {
+  async function updateStatus(id: string | number, status: 'Accepted' | 'Rejected' | 'Completed') {
     try {
-      await updateHospitalAppointment(id, {
-        status,
-        acceptedBy: status === 'Accepted' ? profile.fullName : undefined,
-      })
+      await respondToHospitalAppointment(id, status)
       await refreshAppointments()
       setStatusError('')
     } catch (cause) {
@@ -200,10 +261,11 @@ export function DoctorDashboardPage() {
     if (!rescheduling) return
     const data = new FormData(event.currentTarget)
     try {
-      await updateHospitalAppointment(rescheduling.id, {
-        date: String(data.get('date')),
-        time: String(data.get('time')),
-      })
+      await rescheduleDoctorAppointment(
+        rescheduling.id,
+        String(data.get('date')),
+        String(data.get('time')),
+      )
       await refreshAppointments()
       setStatusError('')
       setRescheduling(null)
@@ -212,13 +274,37 @@ export function DoctorDashboardPage() {
     }
   }
 
+  async function openPatientHistory(appointment: DoctorAppointment) {
+    if (!appointment.patientProfileId) return
+    setHistoryAppointment(appointment)
+    setPatientSummary(null)
+    setPatientRecords([])
+    setHistoryError('')
+    setHistoryLoading(true)
+    try {
+      const [summary, records] = await Promise.all([
+        getDoctorAppointmentPatientSummary(appointment.id),
+        listMedicalRecords(),
+      ])
+      setPatientSummary(summary)
+      setPatientRecords(records
+        .filter((record) => record.owner_profile_id === appointment.patientProfileId && record.family_member_id === appointment.familyMemberId)
+        .map((record) => ({ date: record.record_date, title: record.title, description: record.description })))
+    } catch (cause) {
+      setHistoryError(cause instanceof Error ? cause.message : 'Could not load the patient’s shared medical history.')
+    } finally {
+      setHistoryLoading(false)
+    }
+  }
+
   return <>
     <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"><div><h1 className="text-2xl font-extrabold">Doctor dashboard</h1><p className="mt-1 text-sm text-ink/55">Appointments sent by linked hospitals.</p></div><label className="text-xs font-bold text-ink/55">Hospital<select value={hospitalFilter} onChange={(event) => setHospitalFilter(event.target.value)} className="mt-2 block h-11 rounded-xl border border-line bg-white px-3 text-sm text-ink"><option>All linked hospitals</option>{linkedHospitalNames.map((name) => <option key={name}>{name}</option>)}</select></label></div>
     <section className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">{stats.map(([value, label]) => <div key={label} className="rounded-xl border border-line bg-white p-4"><p className="text-2xl font-extrabold">{value}</p><p className="mt-2 text-xs font-bold text-ink/55">{label}</p></div>)}</section>
     {statusError && <p role="alert" className="mt-4 rounded-lg bg-error/5 p-3 text-sm text-error">{statusError}</p>}
     {loading && <p role="status" className="mt-4 text-sm text-ink/55">Loading appointments...</p>}
-    <section className="mt-5 rounded-xl border border-line bg-white p-5"><h2 className="font-extrabold">Upcoming appointments</h2>{upcomingAppointments.length === 0 ? <div className="mt-4 rounded-xl border border-dashed border-line px-5 py-10 text-center"><p className="font-extrabold">No appointments sent to this doctor</p><p className="mt-2 text-sm text-ink/55">Appointments appear here after the hospital reviews and sends them.</p></div> : <div className="mt-5 grid gap-3">{upcomingAppointments.map((item) => <article key={item.id} className="grid gap-3 rounded-xl border border-line p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-center"><div><p className="text-sm font-extrabold">{item.patient}</p><p className="mt-1 text-xs text-ink/45">{item.concern}</p><p className="mt-1 text-xs font-bold text-accent-dark">{item.hospitalName ?? 'City General Hospital'}</p></div><div><p className="text-sm font-bold">{formatAppointmentDate(item.date)} · {formatAppointmentTime(item.time)}</p><p className="mt-1 text-xs text-ink/45">{item.department}</p></div><div className="flex flex-wrap gap-2">{item.status === 'Sent' || item.status === 'Pending' ? <><button type="button" onClick={() => updateStatus(item.id, 'Accepted')} className="h-9 rounded-lg bg-accent-dark px-3 text-xs font-bold text-white">Accept</button><button type="button" onClick={() => updateStatus(item.id, 'Rejected')} className="h-9 rounded-lg border border-line px-3 text-xs font-bold">Reject</button></> : item.status === 'Accepted' ? <><button type="button" onClick={() => updateStatus(item.id, 'Completed')} className="h-9 rounded-lg bg-accent-dark px-3 text-xs font-bold text-white">Mark complete</button><button type="button" onClick={() => setRescheduling(item)} className="h-9 rounded-lg border border-line px-3 text-xs font-bold">Reschedule</button></> : <span className={`rounded-full px-3 py-2 text-xs font-bold ${item.status === 'Completed' ? 'bg-success/10 text-success' : 'bg-error/10 text-error'}`}>{item.status}</span>}</div></article>)}</div>}</section>
+    <section className="mt-5 rounded-xl border border-line bg-white p-5"><h2 className="font-extrabold">Upcoming appointments</h2>{upcomingAppointments.length === 0 ? <div className="mt-4 rounded-xl border border-dashed border-line px-5 py-10 text-center"><p className="font-extrabold">No appointments sent to this doctor</p><p className="mt-2 text-sm text-ink/55">Appointments appear here after the hospital reviews and sends them.</p></div> : <div className="mt-5 grid gap-3">{upcomingAppointments.map((item) => <article key={item.id} className="grid gap-3 rounded-xl border border-line p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-center"><div><p className="text-sm font-extrabold">{item.patient}</p><p className="mt-1 text-xs text-ink/45">{item.concern}</p><p className="mt-1 text-xs font-bold text-accent-dark">{item.hospitalName ?? 'City General Hospital'}</p></div><div><p className="text-sm font-bold">{formatAppointmentDate(item.date)} · {formatAppointmentTime(item.time)}</p><p className="mt-1 text-xs text-ink/45">{item.department}</p></div><div className="flex flex-wrap gap-2">{item.status === 'Sent' || item.status === 'Pending' ? <><button type="button" onClick={() => updateStatus(item.id, 'Accepted')} className="h-9 rounded-lg bg-accent-dark px-3 text-xs font-bold text-white">Accept</button><button type="button" onClick={() => updateStatus(item.id, 'Rejected')} className="h-9 rounded-lg border border-line px-3 text-xs font-bold">Reject</button></> : item.status === 'Accepted' ? <><button type="button" onClick={() => updateStatus(item.id, 'Completed')} className="h-9 rounded-lg bg-accent-dark px-3 text-xs font-bold text-white">Mark complete</button><button type="button" onClick={() => setRescheduling(item)} className="h-9 rounded-lg border border-line px-3 text-xs font-bold">Reschedule</button></> : <span className={`rounded-full px-3 py-2 text-xs font-bold ${item.status === 'Completed' ? 'bg-success/10 text-success' : 'bg-error/10 text-error'}`}>{item.status}</span>}{(item.status === 'Accepted' || item.status === 'Completed') && item.patientProfileId && <button type="button" onClick={() => void openPatientHistory(item)} className="h-9 rounded-lg border border-line px-3 text-xs font-bold">Patient history</button>}</div></article>)}</div>}</section>
     {rescheduling && <Modal title={`Reschedule ${rescheduling.patient}`} onClose={() => setRescheduling(null)}><form onSubmit={reschedule} className="grid gap-4 sm:grid-cols-2"><label className="text-sm font-bold">New date<input required min={localDate(0)} type="date" name="date" defaultValue={rescheduling.date} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">New time<input required type="time" name="time" defaultValue={rescheduling.time} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><p className="rounded-lg bg-surface p-3 text-xs leading-5 text-ink/55 sm:col-span-2">The updated time is visible in the hospital appointment list.</p><button type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white sm:col-span-2">Save new time</button></form></Modal>}
+    {historyAppointment && <Modal title={`Shared health history · ${historyAppointment.patient}`} onClose={() => setHistoryAppointment(null)}>{historyLoading ? <p role="status" className="text-sm text-ink/55">Checking hospital consent and loading health history...</p> : historyError ? <p role="alert" className="text-sm text-error">{historyError}</p> : patientSummary && <div className="grid gap-3 text-sm"><p className="text-xs text-ink/50">Available only while this patient’s hospital access consent is active.</p><section className="rounded-lg border border-line p-3"><h3 className="font-extrabold">Medical history</h3><div className="mt-2 grid gap-2 text-ink/65">{patientSummary.history.length ? patientSummary.history.map((item, index) => <p key={`${item.title}-${index}`}>{item.title}{item.details ? `: ${item.details}` : ''}</p>) : <p>No history recorded.</p>}</div></section><section className="rounded-lg border border-line p-3"><h3 className="font-extrabold">Symptoms</h3><p className="mt-2 text-ink/65">{patientSummary.symptoms.map((item) => `${item.symptom}${item.severity ? ` (${item.severity})` : ''}`).join('; ') || 'No symptoms recorded.'}</p></section><section className="rounded-lg border border-line p-3"><h3 className="font-extrabold">Allergies</h3><p className="mt-2 text-ink/65">{[...patientSummary.allergies.map((item) => `${item.name}${item.reaction ? `: ${item.reaction}` : ''}`), patientSummary.allergies_summary].filter(Boolean).join('; ') || 'No allergies recorded.'}</p></section><section className="rounded-lg border border-line p-3"><h3 className="font-extrabold">Medications</h3><p className="mt-2 text-ink/65">{[...patientSummary.medications.map((item) => `${item.name}${item.dosage ? ` ${item.dosage}` : ''}${item.frequency ? ` · ${item.frequency}` : ''}`), patientSummary.medications_summary].filter(Boolean).join('; ') || 'No medications recorded.'}</p></section><section className="rounded-lg border border-line p-3"><h3 className="font-extrabold">Conditions</h3><p className="mt-2 text-ink/65">{[...patientSummary.conditions.map((item) => `${item.name}${item.status ? ` (${item.status})` : ''}`), patientSummary.conditions_summary].filter(Boolean).join('; ') || 'No conditions recorded.'}</p></section><section className="rounded-lg border border-line p-3"><h3 className="font-extrabold">Previous records</h3>{patientRecords.length ? <div className="mt-2 grid gap-2">{patientRecords.map((record, index) => <p key={`${record.date}-${record.title}-${index}`}><b>{record.title}</b> · {record.date}{record.description ? ` — ${record.description}` : ''}</p>)}</div> : <p className="mt-2 text-ink/65">No previous records available.</p>}</section></div>}</Modal>}
   </>
 }
 
@@ -226,7 +312,7 @@ export function DoctorPatientsPage() {
   const [search, setSearch] = useState('')
   const [open, setOpen] = useState(false)
   const [patients, setPatients] = useState<DoctorPatient[]>([])
-  const [patientRecords, setPatientRecords] = useState<Array<{ id: string; date: string; type: string; title: string; provider: string; status: string }>>([])
+  const [patientRecords, setPatientRecords] = useState<Array<{ id: string; date: string; type: string; title: string; description: string | null; provider: string; status: string }>>([])
   const [patientSummary, setPatientSummary] = useState<Awaited<ReturnType<typeof getDoctorPatientSummary>> | null>(null)
   const [recordError, setRecordError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -236,7 +322,7 @@ export function DoctorPatientsPage() {
   useEffect(() => {
     let active = true
     listDoctorPatients()
-      .then((rows) => { if (active) setPatients(rows.map((row) => ({ id: row.patient_profile_id, name: row.full_name, expiresAt: row.expires_at }))) })
+      .then((rows) => { if (active) setPatients(rows.map((row) => ({ id: `${row.patient_profile_id}:${row.family_member_id ?? 'self'}`, patientProfileId: row.patient_profile_id, familyMemberId: row.family_member_id, name: row.full_name, expiresAt: row.expires_at }))) })
       .catch((cause) => { if (active) setRecordError(cause instanceof Error ? cause.message : 'Could not load consented patients.') })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
@@ -271,7 +357,8 @@ export function DoctorPatientsPage() {
         description = String(data.get('description')).trim()
       }
       await createDoctorRecord({
-        patientId: patient.id,
+        patientId: patient.patientProfileId,
+        familyMemberId: patient.familyMemberId,
         category: recordType === 'Prescription' ? 'prescription' : recordType === 'Test report' ? 'blood_test' : 'other',
         title: recordType,
         description,
@@ -288,15 +375,16 @@ export function DoctorPatientsPage() {
 
   async function refreshSelectedPatient(patient: DoctorPatient) {
     const [summary, rows] = await Promise.all([
-      getDoctorPatientSummary(patient.id),
+      getDoctorPatientSummary(patient.patientProfileId, patient.familyMemberId),
       listMedicalRecords(),
     ])
     setPatientSummary(summary)
-    setPatientRecords(rows.filter((row) => row.owner_profile_id === patient.id).map((row) => ({
+    setPatientRecords(rows.filter((row) => row.owner_profile_id === patient.patientProfileId && row.family_member_id === patient.familyMemberId).map((row) => ({
       id: row.id,
       date: row.record_date,
       type: row.category,
       title: row.title,
+      description: row.description,
       provider: row.provider_name ?? 'Not specified',
       status: row.verification_status,
     })))
@@ -358,13 +446,15 @@ export function DoctorPatientsPage() {
       <p className="text-sm text-ink/55">Consent expires {new Date(selectedPatient.expiresAt).toLocaleString()}</p>
       {patientSummary ? <>
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          <div className="rounded-lg border border-line p-3"><h3 className="text-sm font-extrabold">Conditions</h3><p className="mt-2 text-sm text-ink/60">{patientSummary.conditions.map((item) => `${item.name}${item.status ? ` (${item.status})` : ''}`).join(', ') || 'No conditions recorded.'}</p></div>
-          <div className="rounded-lg border border-line p-3"><h3 className="text-sm font-extrabold">Allergies</h3><p className="mt-2 text-sm text-ink/60">{patientSummary.allergies.map((item) => `${item.name}${item.severity ? ` (${item.severity})` : ''}${item.reaction ? `: ${item.reaction}` : ''}`).join('; ') || 'No allergies recorded.'}</p></div>
-          <div className="rounded-lg border border-line p-3"><h3 className="text-sm font-extrabold">Current medications</h3><p className="mt-2 text-sm text-ink/60">{patientSummary.medications.map((item) => `${item.name}${item.dosage ? ` ${item.dosage}` : ''}${item.frequency ? ` · ${item.frequency}` : ''}`).join('; ') || 'No medications recorded.'}</p></div>
+          <div className="rounded-lg border border-line p-3"><h3 className="text-sm font-extrabold">Medical history</h3><p className="mt-2 text-sm text-ink/60">{patientSummary.history.map((item) => `${item.title}${item.type ? ` (${item.type})` : ''}${item.details ? `: ${item.details}` : ''}`).join('; ') || 'No medical history recorded.'}</p></div>
+          <div className="rounded-lg border border-line p-3"><h3 className="text-sm font-extrabold">Symptoms</h3><p className="mt-2 text-sm text-ink/60">{patientSummary.symptoms.map((item) => `${item.recorded_at}: ${item.symptom ?? 'Symptom'}${item.severity ? ` (${item.severity})` : ''}${item.notes ? ` · ${item.notes}` : ''}`).join('; ') || 'No symptoms recorded.'}</p></div>
+          <div className="rounded-lg border border-line p-3"><h3 className="text-sm font-extrabold">Conditions</h3><p className="mt-2 text-sm text-ink/60">{[...patientSummary.conditions.map((item) => `${item.name}${item.status ? ` (${item.status})` : ''}`), patientSummary.conditions_summary].filter(Boolean).join(', ') || 'No conditions recorded.'}</p></div>
+          <div className="rounded-lg border border-line p-3"><h3 className="text-sm font-extrabold">Allergies</h3><p className="mt-2 text-sm text-ink/60">{[...patientSummary.allergies.map((item) => `${item.name}${item.severity ? ` (${item.severity})` : ''}${item.reaction ? `: ${item.reaction}` : ''}`), patientSummary.allergies_summary].filter(Boolean).join('; ') || 'No allergies recorded.'}</p></div>
+          <div className="rounded-lg border border-line p-3"><h3 className="text-sm font-extrabold">Current medications</h3><p className="mt-2 text-sm text-ink/60">{[...patientSummary.medications.map((item) => `${item.name}${item.dosage ? ` ${item.dosage}` : ''}${item.frequency ? ` · ${item.frequency}` : ''}`), patientSummary.medications_summary].filter(Boolean).join('; ') || 'No medications recorded.'}</p></div>
           <div className="rounded-lg border border-line p-3"><h3 className="text-sm font-extrabold">Profile</h3><p className="mt-2 text-sm text-ink/60">DOB: {patientSummary.profile.dob ?? 'Not provided'} · Blood group: {patientSummary.profile.blood_group ?? 'Not provided'}</p></div>
         </div>
         <h3 className="mt-5 font-extrabold">Medical records</h3>
-        <div className="mt-3 grid gap-3">{patientRecords.map((record) => <article key={record.id} className="rounded-lg border border-line p-3"><p className="text-xs font-bold text-ink/45">{record.date} · {record.type}</p><p className="mt-1 text-sm font-semibold">{record.title}</p><p className="mt-1 text-xs text-ink/45">{record.provider} · {record.status}</p></article>)}</div>
+        <div className="mt-3 grid gap-3">{patientRecords.map((record) => <article key={record.id} className="rounded-lg border border-line p-3"><p className="text-xs font-bold text-ink/45">{record.date} · {record.type}</p><p className="mt-1 text-sm font-semibold">{record.title}</p>{record.description && <p className="mt-1 text-sm text-ink/60">{record.description}</p>}<p className="mt-1 text-xs text-ink/45">{record.provider} · {record.status}</p></article>)}</div>
         <div className="mt-5 flex flex-wrap gap-2">
           <button type="button" onClick={() => { openRecord('Consultation', selectedPatient.name); setSelectedPatient(null) }} className="h-10 rounded-lg bg-accent-dark px-3 text-xs font-bold text-white">Add consultation</button>
           <button type="button" onClick={() => { openRecord('Prescription', selectedPatient.name); setSelectedPatient(null) }} className="h-10 rounded-lg border border-line px-3 text-xs font-bold">Add prescription</button>
@@ -381,7 +471,7 @@ export function DoctorProfilePage() {
   const [shareCode, setShareCode] = useState<{ code: string; expiresAt: number } | null>(null)
   const [now, setNow] = useState(0)
   const [shareError, setShareError] = useState('')
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState<'code' | 'link' | null>(null)
   const { hospitalMemberships } = useAuth()
 
   useEffect(() => {
@@ -420,16 +510,29 @@ export function DoctorProfilePage() {
   }
   const linkedHospitals = hospitalMemberships
   const shareExpired = Boolean(shareCode && now >= shareCode.expiresAt)
+  const shareLink = shareCode ? `${window.location.origin}/share/doctor/${shareCode.code}` : ''
 
   async function copyShareCode() {
     if (!shareCode || shareExpired) return
     try {
-      await navigator.clipboard.writeText(`${window.location.origin}/share/doctor/${shareCode.code}`)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 2000)
+      await navigator.clipboard.writeText(shareCode.code)
+      setCopied('code')
+      window.setTimeout(() => setCopied(null), 2000)
       setShareError('')
     } catch (cause) {
       setShareError(cause instanceof Error ? cause.message : 'Could not copy the doctor code.')
+    }
+  }
+
+  async function copyShareLink() {
+    if (!shareCode || shareExpired) return
+    try {
+      await navigator.clipboard.writeText(shareLink)
+      setCopied('link')
+      window.setTimeout(() => setCopied(null), 2000)
+      setShareError('')
+    } catch (cause) {
+      setShareError(cause instanceof Error ? cause.message : 'Could not copy the doctor share link.')
     }
   }
 
@@ -439,7 +542,7 @@ export function DoctorProfilePage() {
       setShareCode({ code: nextCode.token, expiresAt: nextCode.expiresAt })
       setNow(Date.now())
       setShareError('')
-      setCopied(false)
+      setCopied(null)
     } catch (cause) {
       setShareError(cause instanceof Error ? cause.message : 'Could not generate the doctor code.')
     }
@@ -451,7 +554,7 @@ export function DoctorProfilePage() {
       await revokeShareToken(shareCode.code)
       setShareCode(null)
       setShareError('')
-      setCopied(false)
+      setCopied(null)
     } catch (cause) {
       setShareError(cause instanceof Error ? cause.message : 'Could not revoke doctor share link.')
     }
@@ -480,13 +583,13 @@ export function DoctorProfilePage() {
     </div>
     <section className="mt-5 grid gap-5 lg:grid-cols-[1fr_auto] rounded-xl border border-line bg-white p-5">
       <div><h2 className="font-extrabold">Share doctor profile with a hospital or patient</h2><p className="mt-2 max-w-2xl text-sm leading-6 text-ink/55">Hospitals can scan or enter this code to add your profile to their staff list. A patient can use it to grant you access to their medical summary.</p>
-        {shareCode && !shareExpired && <><p className="mt-4 break-all rounded-lg bg-surface p-3 font-mono text-lg font-bold">{shareCode.code}</p><p className="mt-2 text-xs text-ink/50">Expires at {new Date(shareCode.expiresAt).toLocaleTimeString()} · code is valid for five minutes.</p><div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => void copyShareCode()} className="inline-flex h-10 items-center gap-2 rounded-lg border border-line px-3 text-sm font-bold"><Copy size={15} />{copied ? 'Copied' : 'Copy code'}</button><button type="button" onClick={revokeShareCode} className="h-10 rounded-lg border border-error px-3 text-sm font-bold text-error">Revoke code</button></div></>}
+        {shareCode && !shareExpired && <><label className="mt-4 block text-xs font-bold text-ink/55">Temporary doctor code<input readOnly value={shareCode.code} className="mt-2 h-11 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs" /></label><p className="mt-2 text-xs text-ink/50">Expires at {new Date(shareCode.expiresAt).toLocaleTimeString()} · code is valid for five minutes.</p><label className="mt-3 block text-xs font-bold text-ink/55">Share link<input readOnly value={shareLink} className="mt-2 h-11 w-full rounded-xl border border-line bg-surface px-3 text-xs" /></label><div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => void copyShareCode()} className="inline-flex h-10 items-center gap-2 rounded-lg border border-line px-3 text-sm font-bold"><Copy size={15} />{copied === 'code' ? 'Code copied' : 'Copy code'}</button><button type="button" onClick={() => void copyShareLink()} className="inline-flex h-10 items-center gap-2 rounded-lg border border-line px-3 text-sm font-bold"><Copy size={15} />{copied === 'link' ? 'Link copied' : 'Copy link'}</button><button type="button" onClick={revokeShareCode} className="h-10 rounded-lg border border-error px-3 text-sm font-bold text-error">Revoke code</button></div></>}
         {shareExpired && <p role="status" className="mt-4 text-sm font-bold text-warning">This code has expired. Generate a new one to share your profile.</p>}
         {shareError && <p role="alert" className="mt-3 text-sm text-error">{shareError}</p>}
-        <p className="mt-4 rounded-lg bg-warning/5 p-3 text-xs leading-5 text-ink/55">Preview only: codes and links are stored in this browser. Backend verification and cross-device linking are not connected.</p>
+        <p className="mt-4 rounded-lg bg-surface p-3 text-xs leading-5 text-ink/55">Hospitals can scan the QR, enter the code, or paste the link in Staff Management → Doctors. The secure share expires after five minutes.</p>
         <button type="button" onClick={createShareCode} className="mt-4 inline-flex h-10 items-center gap-2 rounded-lg bg-accent-dark px-4 text-sm font-bold text-white"><RefreshCw size={15} />{shareCode ? 'Generate new code' : 'Generate sharing code'}</button>
       </div>
-      {shareCode && !shareExpired ? <div className="grid place-items-center rounded-lg border border-line p-4"><QRCodeSVG value={`${window.location.origin}/share/doctor/${shareCode.code}`} size={148} /><p className="mt-3 inline-flex items-center gap-1 text-xs font-bold"><QrCode size={14} />Scan to open doctor profile</p></div> : <div className="grid min-h-44 min-w-44 place-items-center rounded-lg bg-surface text-ink/35"><QrCode size={40} /></div>}
+      {shareCode && !shareExpired ? <div className="grid place-items-center rounded-lg border border-line p-4"><QRCodeSVG value={shareLink} size={148} /><p className="mt-3 inline-flex items-center gap-1 text-xs font-bold"><QrCode size={14} />Scan to link doctor to hospital</p></div> : <div className="grid min-h-44 min-w-44 place-items-center rounded-lg bg-surface text-ink/35"><QrCode size={40} /></div>}
     </section>
     <section className="mt-5 rounded-xl border border-line bg-white p-5"><h2 className="font-extrabold">Linked hospitals</h2><div className="mt-4">{linkedHospitals.map((item) => <div key={item.hospitalId} className="flex items-center gap-3 border-t border-line py-4 first:border-0"><Building2 size={18} className="text-accent-dark" /><div className="flex-1"><p className="text-sm font-bold">{item.hospitalName}</p><p className="mt-1 text-xs text-ink/45">{item.staffRole}</p></div><span className="rounded-full bg-success/10 px-2 py-1 text-xs font-bold text-success">Active</span></div>)}</div></section>
   </>

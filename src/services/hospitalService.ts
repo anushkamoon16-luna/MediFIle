@@ -1,5 +1,34 @@
 import { supabase } from '@/lib/supabase'
 import { resolveShare } from '@/services/sharingService'
+import type { ClinicalSummary } from '@/services/patientDataService'
+
+async function uploadVerificationDocuments(files: File[]) {
+  const { data: { user }, error: userError } = await supabase.auth.getUser()
+  if (userError) throw userError
+  if (!user) throw new Error('Sign in before submitting hospital verification documents.')
+  if (files.length < 1 || files.length > 5) {
+    throw new Error('Upload between one and five hospital verification documents.')
+  }
+
+  const documentPaths: string[] = []
+  for (const file of files) {
+    if (!['application/pdf', 'image/jpeg', 'image/png'].includes(file.type) || file.size > 10 * 1024 * 1024) {
+      throw new Error('Verification documents must be PDF, JPG, or PNG files under 10 MB.')
+    }
+    const bytes = crypto.getRandomValues(new Uint8Array(16))
+    const documentId = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+    const safeName = file.name.replace(/[^A-Za-z0-9._-]/g, '_')
+    const path = `${user.id}/${documentId}-${safeName}`
+    const { error } = await supabase.storage.from('hospital-verification').upload(path, file, {
+      contentType: file.type,
+      upsert: false,
+    })
+    if (error) throw error
+    documentPaths.push(path)
+  }
+
+  return documentPaths
+}
 
 export async function registerHospital(input: {
   name: string
@@ -7,7 +36,9 @@ export async function registerHospital(input: {
   address?: string
   phone?: string
   email?: string
+  verificationDocuments: File[]
 }) {
+  const documentPaths = await uploadVerificationDocuments(input.verificationDocuments)
   const { data, error } = await supabase.functions.invoke('register-hospital', {
     body: {
       name: input.name,
@@ -15,8 +46,71 @@ export async function registerHospital(input: {
       address: input.address,
       phone: input.phone,
       email: input.email,
+      document_paths: documentPaths,
     },
   })
+  if (error) throw error
+  return data
+}
+
+export async function resubmitHospitalVerification(hospitalId: string, documents: File[]) {
+  const documentPaths = await uploadVerificationDocuments(documents)
+  const { data, error } = await supabase.rpc('resubmit_hospital_verification', {
+    target_hospital: hospitalId,
+    document_paths: documentPaths,
+  })
+  if (error) throw error
+  return data
+}
+
+type PendingHospitalVerification = {
+  id: string
+  name: string
+  registration_number: string
+  address: string | null
+  phone: string | null
+  email: string | null
+  created_at: string
+  hospital_verifications: Array<{
+    id: string
+    document_paths: string[]
+    submitted_at: string
+    decision: string | null
+  }>
+}
+
+export async function listPendingHospitalVerifications(): Promise<PendingHospitalVerification[]> {
+  const { data, error } = await supabase
+    .from('hospitals')
+    .select('id,name,registration_number,address,phone,email,created_at,hospital_verifications(id,document_paths,submitted_at,decision)')
+    .eq('status', 'pending')
+    .order('created_at', { ascending: true })
+  if (error) throw error
+  return data
+}
+
+export async function getHospitalVerificationDocumentUrl(path: string) {
+  const { data, error } = await supabase.storage.from('hospital-verification').createSignedUrl(path, 60)
+  if (error) throw error
+  return data.signedUrl
+}
+
+export async function decideHospitalVerification(hospitalId: string, status: 'verified' | 'rejected', notes: string) {
+  const { data, error } = await supabase.functions.invoke('verify-hospital', {
+    body: { hospital_id: hospitalId, status, notes },
+  })
+  if (error) throw error
+  return data
+}
+
+export async function getLatestHospitalVerificationNotes(hospitalId: string) {
+  const { data, error } = await supabase
+    .from('hospital_verifications')
+    .select('decision,notes')
+    .eq('hospital_id', hospitalId)
+    .order('submitted_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
   if (error) throw error
   return data
 }
@@ -34,6 +128,7 @@ export async function listHospitalPatientRequests(hospitalId: string) {
     request_id: string
     patient_profile_id: string
     patient_name: string
+    family_member_id: string | null
     purpose: string
     categories: string[]
     request_status: string
@@ -43,9 +138,24 @@ export async function listHospitalPatientRequests(hospitalId: string) {
   }>
 }
 
+export async function getHospitalPatientSummary(input: {
+  hospitalId: string
+  patientProfileId: string
+  familyMemberId: string | null
+}) {
+  const { data, error } = await supabase.rpc('get_hospital_patient_summary', {
+    target_hospital: input.hospitalId,
+    patient_id: input.patientProfileId,
+    family_member_id: input.familyMemberId,
+  })
+  if (error) throw error
+  return data as ClinicalSummary
+}
+
 export async function uploadHospitalRecord(input: {
   hospitalId: string
   patientId: string
+  familyMemberId?: string | null
   title: string
   category: 'blood_test' | 'prescription' | 'discharge_summary' | 'other'
   date: string
@@ -54,6 +164,7 @@ export async function uploadHospitalRecord(input: {
     body: {
       hospital_id: input.hospitalId,
       patient_profile_id: input.patientId,
+      family_member_id: input.familyMemberId ?? null,
       title: input.title,
       category: input.category,
       record_date: input.date,

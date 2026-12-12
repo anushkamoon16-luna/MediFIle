@@ -1,48 +1,57 @@
 import { useState } from 'react'
 import { ArrowLeft, Building2, Eye, EyeOff, HeartPulse, LockKeyhole, Mail, ShieldCheck, UserRound } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
-import { registerHospital } from '@/services/hospitalService'
 import { signInWithPassword, signUpWithPassword } from '@/services/authService'
+import { registerHospital } from '@/services/hospitalService'
 import { useAuth } from '@/contexts/AuthContext'
+import { supabase } from '@/lib/supabase'
 
 export function HospitalAuthPage({ mode }: { mode: 'login' | 'register' }) {
   const navigate = useNavigate()
-  const { refresh } = useAuth()
+  const { refresh, userId, loading: authLoading } = useAuth()
   const [showPassword, setShowPassword] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const isRegister = mode === 'register'
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setBusy(true)
     setError('')
+    setNotice('')
     const form = new FormData(event.currentTarget)
     const email = String(form.get('email'))
     const password = String(form.get('password'))
 
     try {
       if (isRegister) {
-        await signUpWithPassword({
-          name: String(form.get('administratorName')),
-          email,
-          password,
-        })
-        await signInWithPassword(email, password)
+        const { data: { user }, error: userError } = await supabase.auth.getUser()
+        if (userError) throw userError
+        if (!user) {
+          const result = await signUpWithPassword({
+            name: String(form.get('administratorName')),
+            email,
+            password,
+          })
+          if (!result.session) {
+            setNotice('Account created. Confirm your email, then sign in and revisit this page to submit hospital details and verification documents.')
+            return
+          }
+        }
         await registerHospital({
           name: String(form.get('hospitalName')),
           registrationNumber: String(form.get('registrationNumber')),
           address: String(form.get('address')) || undefined,
           phone: String(form.get('phone')) || undefined,
           email,
+          verificationDocuments: form.getAll('verificationDocuments').filter((file): file is File => file instanceof File),
         })
-        await refresh()
-        navigate('/hospital/status')
       } else {
         await signInWithPassword(email, password)
-        await refresh()
-        navigate('/hospital/status')
       }
+      await refresh()
+      navigate('/hospital')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Authentication failed')
     } finally {
@@ -66,10 +75,10 @@ export function HospitalAuthPage({ mode }: { mode: 'login' | 'register' }) {
           <div>
             <span className="inline-flex rounded-full border border-white/20 px-3 py-1.5 text-xs font-bold text-white/80">Hospital portal</span>
             <h1 className="mt-5 max-w-md text-5xl font-extrabold leading-[1.05]">Secure care, clear permissions.</h1>
-            <p className="mt-5 max-w-md text-base leading-7 text-white/65">Manage staff and patient access only after consent and verification.</p>
+            <p className="mt-5 max-w-md text-base leading-7 text-white/65">Manage hospital workflows with patient consent for every record access.</p>
           </div>
           <div className="grid grid-cols-3 gap-3">
-            {[['Verified', 'Hospitals'], ['Consent', 'First'], ['Role', 'Based']].map(([title, label]) => (
+            {[['Patient', 'Consent'], ['Access', 'Controlled'], ['Audit', 'Logged']].map(([title, label]) => (
               <div key={title} className="rounded-xl border border-white/15 p-4"><ShieldCheck size={18} /><p className="mt-4 text-sm font-extrabold">{title}</p><p className="mt-1 text-xs text-white/55">{label}</p></div>
             ))}
           </div>
@@ -89,21 +98,29 @@ export function HospitalAuthPage({ mode }: { mode: 'login' | 'register' }) {
                   <Field label="Administrator full name" name="administratorName" icon={<UserRound size={18} />} placeholder="Full name" />
                   <Field label="Hospital address" name="address" icon={<Building2 size={18} />} placeholder="Complete address" required={false} />
                   <Field label="Hospital phone" name="phone" icon={<Mail size={18} />} placeholder="+91..." required={false} />
+                  <label className="block">
+                    <span className="mb-2 block text-sm font-bold">Verification documents</span>
+                    <input required multiple type="file" name="verificationDocuments" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" className="w-full rounded-xl border border-line p-3 text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-surface file:px-3 file:py-2 file:text-xs file:font-bold" />
+                    <span className="mt-2 block text-xs leading-5 text-ink/50">Upload 1–5 registration or licensing documents (PDF, JPG, PNG; up to 10 MB each).</span>
+                  </label>
                 </>
               )}
               <Field label="Email address" name="email" type="email" icon={<Mail size={18} />} placeholder="admin@hospital.org" />
-              <label className="block">
-                <span className="mb-2 block text-sm font-bold">Password</span>
-                <span className="relative block">
-                  <LockKeyhole className="absolute left-4 top-1/2 -translate-y-1/2 text-ink/35" size={18} />
-                  <input required minLength={8} type={showPassword ? 'text' : 'password'} name="password" autoComplete={isRegister ? 'new-password' : 'current-password'} className="h-12 w-full rounded-xl border border-line pl-11 pr-12 text-sm outline-none transition focus:border-accent" placeholder="Minimum 8 characters" />
-                  <button type="button" onClick={() => setShowPassword((value) => !value)} className="absolute right-3 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-ink/45 hover:bg-surface" aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button>
-                </span>
-              </label>
+              {!(isRegister && userId) && (
+                <label className="block">
+                  <span className="mb-2 block text-sm font-bold">Password</span>
+                  <span className="relative block">
+                    <LockKeyhole className="absolute left-4 top-1/2 -translate-y-1/2 text-ink/35" size={18} />
+                    <input required minLength={8} type={showPassword ? 'text' : 'password'} name="password" autoComplete={isRegister ? 'new-password' : 'current-password'} className="h-12 w-full rounded-xl border border-line pl-11 pr-12 text-sm outline-none transition focus:border-accent" placeholder="Minimum 8 characters" />
+                    <button type="button" onClick={() => setShowPassword((value) => !value)} className="absolute right-3 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-ink/45 hover:bg-surface" aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button>
+                  </span>
+                </label>
+              )}
               {error && <p role="alert" className="rounded-xl border border-error/30 bg-error/5 px-4 py-3 text-sm font-bold text-error">{error}</p>}
-              <button disabled={busy} type="submit" className="h-12 w-full rounded-xl bg-accent-dark text-sm font-extrabold text-white shadow-subtle transition hover:bg-[#3E0D30] disabled:cursor-wait disabled:opacity-60">{busy ? 'Please wait...' : isRegister ? 'Submit for verification' : 'Log in'}</button>
+              <button disabled={busy || authLoading} type="submit" className="h-12 w-full rounded-xl bg-accent-dark text-sm font-extrabold text-white shadow-subtle transition hover:bg-[#3E0D30] disabled:cursor-wait disabled:opacity-60">{busy ? 'Please wait...' : isRegister ? userId ? 'Submit for verification' : 'Create hospital account' : 'Log in'}</button>
               <button type="button" onClick={() => navigate('/hospital')} className="h-11 w-full rounded-xl border border-line text-sm font-bold hover:bg-surface">Preview hospital portal</button>
             </form>
+            {notice && <p role="status" className="mt-4 rounded-xl border border-success/30 bg-success/5 px-4 py-3 text-sm font-bold text-success">{notice}</p>}
             <p className="mt-7 text-center text-sm text-ink/55">{isRegister ? 'Already registered?' : 'Need a hospital account?'} <Link to={isRegister ? '/hospital/login' : '/hospital/register'} className="font-extrabold text-accent-dark hover:underline">{isRegister ? 'Log in' : 'Register hospital'}</Link></p>
           </div>
         </section>

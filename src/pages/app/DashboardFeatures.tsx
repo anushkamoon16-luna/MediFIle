@@ -9,7 +9,7 @@ import { useSharedStoredState } from '@/lib/sharedStore'
 import { cancelPatientAppointment, createPatientAppointment, listPatientAppointments, listVerifiedHospitals } from '@/services/appointmentService'
 import { createAllergy, createCondition, createMedicalHistory, createMedicalRecord, createMedication, createSymptomEntry, deleteAllergy, deleteCondition, deleteFamilyMember, deleteMedicalHistory, deleteMedicalRecord, deleteMedication, deleteSymptomEntry, getRecordSignedUrl, getSymptomAttachmentUrl, listAllergies, listConditions, listDailySymptoms, listFamilyMembers, listMedicalHistory, listMedicalRecords, listMedications, listSymptomEntries, saveFamilyMember, updateMedicationActive } from '@/services/patientDataService'
 import { getPatientProfile, savePatientProfile, type PatientProfile } from '@/services/profileService'
-import { approveAccessRequest, createShareToken, grantDoctorAccess, listDoctorPermissions, listHospitalPermissions, listPatientAccessRequests, rejectAccessRequest, resolveShare, revokeDoctorPermission, revokeHospitalPermission } from '@/services/sharingService'
+import { approveAccessRequest, createFamilyMemberShareToken, createShareToken, grantDoctorAccess, listDoctorPermissions, listHospitalPermissions, listPatientAccessRequests, rejectAccessRequest, resolveShare, revokeDoctorPermission, revokeHospitalPermission, revokeShareToken } from '@/services/sharingService'
 
 function useStoredState<T>(key: string, initial: T) {
   return useSharedStoredState(key, initial)
@@ -192,7 +192,7 @@ export function DashboardOverview() {
   </>
 }
 
-export function ProfilePage() {
+export function ProfilePage({ onNameChange }: { onNameChange: (name: string) => void }) {
   const [profile, setProfile] = useState<PatientProfile | null>(null)
   const [saved, setSaved] = useState(false)
   const [profileError, setProfileError] = useState('')
@@ -223,6 +223,7 @@ export function ProfilePage() {
     try {
       await savePatientProfile(next)
       setProfile({ ...next, id: profile?.id ?? '' })
+      onNameChange(next.name)
       setSaved(true)
       setProfileError('')
       window.setTimeout(() => setSaved(false), 2500)
@@ -232,7 +233,7 @@ export function ProfilePage() {
   }
   if (!profile) return <>{profileError && <p role="alert" className="rounded-lg bg-error/5 p-3 text-sm text-error">{profileError}</p>}{!profileError && <p role="status" className="text-sm text-ink/55">Loading your profile...</p>}</>
   return <><div><h1 className="text-2xl font-extrabold">Profile</h1><p className="mt-1 text-sm text-ink/55">Manage your personal and health details.</p></div>
-    <form onSubmit={submit} className="mt-7 grid gap-5 lg:grid-cols-[260px_1fr]"><aside className="rounded-xl border border-line bg-white p-6 text-center"><div className="mx-auto grid h-24 w-24 place-items-center overflow-hidden rounded-full bg-accent-dark text-2xl font-extrabold text-white">{avatarUrl ? <img src={avatarUrl} alt="Profile preview" className="h-full w-full object-cover" /> : 'AS'}</div><p className="mt-4 font-extrabold">{profile.name}</p><p className="mt-1 text-xs text-ink/45">@anika.sharma</p><label className="mt-5 flex h-10 cursor-pointer items-center justify-center rounded-xl border border-line text-sm font-bold">Choose photo<input type="file" accept="image/*" className="sr-only" onChange={(event) => { const file = event.currentTarget.files?.[0]; setAvatarError(''); if (!file) return; if (file.size > 5 * 1024 * 1024) { setAvatarError('Choose an image smaller than 5 MB.'); event.currentTarget.value = ''; return } setAvatarUrl(URL.createObjectURL(file)) }} /></label>{avatarError && <p role="alert" className="mt-2 text-xs font-bold text-error">{avatarError}</p>}<p className="mt-2 text-xs text-ink/45">Preview only; not uploaded.</p></aside>
+    <form onSubmit={submit} className="mt-7 grid gap-5 lg:grid-cols-[260px_1fr]"><aside className="rounded-xl border border-line bg-white p-6 text-center"><div className="mx-auto grid h-24 w-24 place-items-center overflow-hidden rounded-full bg-accent-dark text-2xl font-extrabold text-white">{avatarUrl ? <img src={avatarUrl} alt="Profile preview" className="h-full w-full object-cover" /> : profile.name.trim().split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || '?'}</div><p className="mt-4 font-extrabold">{profile.name}</p><p className="mt-1 text-xs text-ink/45">{profile.email}</p><label className="mt-5 flex h-10 cursor-pointer items-center justify-center rounded-xl border border-line text-sm font-bold">Choose photo<input type="file" accept="image/*" className="sr-only" onChange={(event) => { const file = event.currentTarget.files?.[0]; setAvatarError(''); if (!file) return; if (file.size > 5 * 1024 * 1024) { setAvatarError('Choose an image smaller than 5 MB.'); event.currentTarget.value = ''; return } setAvatarUrl(URL.createObjectURL(file)) }} /></label>{avatarError && <p role="alert" className="mt-2 text-xs font-bold text-error">{avatarError}</p>}<p className="mt-2 text-xs text-ink/45">Preview only; not uploaded.</p></aside>
       <div className="rounded-xl border border-line bg-white p-5 sm:p-7"><div className="flex items-center justify-between"><h2 className="font-extrabold">Personal information</h2>{saved && <span className="inline-flex items-center gap-1 text-xs font-bold text-success"><Check size={14} /> Saved</span>}</div>{profileError && <p role="alert" className="mt-3 text-sm text-error">{profileError}</p>}<div className="mt-5 grid gap-5 sm:grid-cols-2"><label className="text-sm font-bold">Full name<input name="name" required defaultValue={profile.name} className={field} /></label><label className="text-sm font-bold">Date of birth<input name="dob" type="date" defaultValue={profile.dob} className={field} /></label><label className="text-sm font-bold">Age<input type="number" readOnly value={profile.dob ? getAge(profile.dob) : ''} className={`${field} bg-surface`} /></label><label className="text-sm font-bold">Blood group<select name="bloodGroup" defaultValue={profile.bloodGroup || 'O+'} className={field}><option>O+</option><option>O-</option><option>A+</option><option>A-</option><option>B+</option><option>B-</option><option>AB+</option><option>AB-</option></select></label><label className="text-sm font-bold">Height (cm)<input name="height" type="number" min="30" defaultValue={profile.height} className={field} /></label><label className="text-sm font-bold">Weight (kg)<input name="weight" type="number" min="1" step="0.1" defaultValue={profile.weight} className={field} /></label><label className="text-sm font-bold">Phone<input name="phone" type="tel" defaultValue={profile.phone} className={field} /></label><label className="text-sm font-bold">Email<input name="email" type="email" defaultValue={profile.email} className={field} /></label></div><button type="submit" className="mt-6 h-11 rounded-xl bg-accent-dark px-5 text-sm font-bold text-white">Save profile</button></div>
     </form></>
 }
@@ -248,6 +249,8 @@ type FamilyMember = {
     allergies: string
     medications: string
     conditions: string
+    medicalHistory: string
+    symptoms: string
 }
 
 function getAge(dateOfBirth: string) {
@@ -262,6 +265,7 @@ function getAge(dateOfBirth: string) {
 
 export function FamilyProfilesPage() {
     const [members, setMembers] = useState<FamilyMember[]>([])
+    const [shareCodes, setShareCodes] = useState<Record<string, { token: string; expiresAt: number }>>({})
     const [open, setOpen] = useState(false)
     const [editing, setEditing] = useState<FamilyMember | null>(null)
     const [removing, setRemoving] = useState<FamilyMember | null>(null)
@@ -284,6 +288,8 @@ export function FamilyProfilesPage() {
             allergies: row.allergies_summary ?? '',
             medications: row.medications_summary ?? '',
             conditions: row.conditions_summary ?? '',
+            medicalHistory: row.medical_history_summary ?? '',
+            symptoms: row.symptoms_summary ?? '',
           })))
         })
         .catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : 'Could not load family profiles.') })
@@ -310,6 +316,8 @@ export function FamilyProfilesPage() {
         allergies: String(data.get('allergies')).trim(),
         medications: String(data.get('medications')).trim(),
         conditions: String(data.get('conditions')).trim(),
+        medicalHistory: String(data.get('medicalHistory')).trim(),
+        symptoms: String(data.get('symptoms')).trim(),
         })
         const member: FamilyMember = {
           id: row.id,
@@ -322,6 +330,8 @@ export function FamilyProfilesPage() {
           allergies: row.allergies_summary ?? '',
           medications: row.medications_summary ?? '',
           conditions: row.conditions_summary ?? '',
+          medicalHistory: row.medical_history_summary ?? '',
+          symptoms: row.symptoms_summary ?? '',
         }
         setMembers((current) => editing
           ? current.map((item) => item.id === editing.id ? member : item)
@@ -342,6 +352,43 @@ export function FamilyProfilesPage() {
         setError('')
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : 'Could not remove this family profile.')
+      }
+    }
+
+    async function createMemberShareCode(member: FamilyMember) {
+      try {
+        const code = await createFamilyMemberShareToken(member.id)
+        setShareCodes((current) => ({ ...current, [member.id]: code }))
+        setError('')
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : 'Could not create a family member share code.')
+      }
+    }
+
+    async function revokeMemberShareCode(memberId: string) {
+      const current = shareCodes[memberId]
+      if (!current) return
+      try {
+        await revokeShareToken(current.token)
+        setShareCodes((codes) => {
+          const next = { ...codes }
+          delete next[memberId]
+          return next
+        })
+        setError('')
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : 'Could not revoke the family member share code.')
+      }
+    }
+
+    async function copyMemberShareLink(memberId: string) {
+      const current = shareCodes[memberId]
+      if (!current) return
+      try {
+        await navigator.clipboard.writeText(`${window.location.origin}/share/patient/${current.token}`)
+        setError('')
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : 'Could not copy the family member share link.')
       }
     }
 
@@ -368,11 +415,21 @@ export function FamilyProfilesPage() {
               <p><b>Allergies:</b> {member.allergies || 'Not recorded'}</p>
               <p><b>Medications:</b> {member.medications || 'Not recorded'}</p>
               <p><b>Conditions:</b> {member.conditions || 'Not recorded'}</p>
+              <p><b>Medical history:</b> {member.medicalHistory || 'Not recorded'}</p>
+              <p><b>Symptoms:</b> {member.symptoms || 'Not recorded'}</p>
             </div>
-            {age >= 18 && <p className="mt-3 rounded-lg bg-warning/5 p-3 text-xs leading-5 text-ink/55">Adult dependant: record their consent before managing their profile.</p>}
+            {age >= 18 && <p className="mt-3 rounded-lg bg-warning/5 p-3 text-xs leading-5 text-ink/55">For an adult family member, share information only when you have their permission or legal authority.</p>}
             <div className="mt-4 flex gap-2">
               <button type="button" onClick={() => { setEditing(member); setOpen(true) }} className="inline-flex h-9 flex-1 items-center justify-center gap-2 rounded-lg border border-line text-xs font-bold"><Pencil size={14} /> Edit profile</button>
               <button type="button" onClick={() => setRemoving(member)} className="h-9 rounded-lg border border-error/30 px-3 text-xs font-bold text-error">Remove</button>
+            </div>
+            <div className="mt-3 border-t border-line pt-3">
+              <button type="button" onClick={() => void createMemberShareCode(member)} className="inline-flex h-9 items-center gap-2 rounded-lg bg-accent-dark px-3 text-xs font-bold text-white"><QrCode size={14} />Generate share code</button>
+              {shareCodes[member.id] && <div className="mt-3 grid gap-3 rounded-lg bg-surface p-3 sm:grid-cols-[1fr_auto]">
+                <div className="min-w-0"><p className="text-xs font-bold">Only {member.name}’s profile</p><p className="mt-1 break-all font-mono text-xs">{shareCodes[member.id].token}</p><p className="mt-1 text-[11px] text-ink/50">Expires {new Date(shareCodes[member.id].expiresAt).toLocaleTimeString()}</p><div className="mt-2 flex gap-2"><button type="button" onClick={() => void copyMemberShareLink(member.id)} className="text-xs font-bold text-accent-dark">Copy link</button><button type="button" onClick={() => void revokeMemberShareCode(member.id)} className="text-xs font-bold text-error">Revoke</button></div></div>
+                <QRCodeSVG value={`${window.location.origin}/share/patient/${shareCodes[member.id].token}`} size={104} />
+              </div>}
+              <p className="mt-2 text-[11px] leading-4 text-ink/50">Hospitals must still request access; you approve it separately. The code does not include your own health information.</p>
             </div>
           </article>
         })}</div>}
@@ -386,6 +443,8 @@ export function FamilyProfilesPage() {
           <label className="text-sm font-bold sm:col-span-2">Allergies<textarea name="allergies" defaultValue={editing?.allergies ?? ''} placeholder="List known allergies or enter none known" className={`${field} h-20 py-3`} /></label>
           <label className="text-sm font-bold sm:col-span-2">Medications and schedule<textarea name="medications" defaultValue={editing?.medications ?? ''} placeholder="Medicine, dose, and when it is taken" className={`${field} h-20 py-3`} /></label>
           <label className="text-sm font-bold sm:col-span-2">Disorders or ongoing conditions<textarea name="conditions" defaultValue={editing?.conditions ?? ''} placeholder="List diagnosed conditions or enter none known" className={`${field} h-20 py-3`} /></label>
+          <label className="text-sm font-bold sm:col-span-2">Medical history<textarea name="medicalHistory" defaultValue={editing?.medicalHistory ?? ''} placeholder="Previous illnesses, surgeries, and relevant medical history" className={`${field} h-20 py-3`} /></label>
+          <label className="text-sm font-bold sm:col-span-2">Symptoms<textarea name="symptoms" defaultValue={editing?.symptoms ?? ''} placeholder="Current or recurring symptoms" className={`${field} h-20 py-3`} /></label>
           <label className="flex items-start gap-3 text-sm leading-5 text-ink/65 sm:col-span-2"><input required type="checkbox" className="mt-1 h-4 w-4 accent-[#5B1343]" /><span>I confirm I am the legal guardian or authorised caregiver for this person.</span></label>
           <button type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white sm:col-span-2">{editing ? 'Save changes' : 'Add family member'}</button>
         </form>
@@ -517,7 +576,7 @@ export function AppointmentsPage() {
     {loading && <p role="status" className="mt-4 text-sm text-ink/55">Loading appointments...</p>}
     <div className="mt-7 grid gap-4 sm:grid-cols-2">{visible.map((item) => <article key={item.id} className="rounded-xl border border-line bg-white p-5"><span className="grid h-10 w-10 place-items-center rounded-lg bg-surface text-accent-dark"><CalendarDays size={19} /></span><h2 className="mt-5 font-extrabold">{item.concern}</h2><p className="mt-2 text-sm text-ink/55">{item.hospitalName} · {item.department}</p><p className="mt-2 text-sm text-ink/55">Doctor: {item.doctor}{item.acceptedBy ? ` · Accepted by ${item.acceptedBy}` : ''}</p><p className="mt-4 text-xs font-bold">{item.date} · {formatAppointmentTime(item.time)}</p><span className={`mt-3 inline-flex rounded-full px-2 py-1 text-xs font-bold ${item.status === 'Accepted' ? 'bg-success/10 text-success' : item.status === 'Cancelled' || item.status === 'Rejected' ? 'bg-error/10 text-error' : 'bg-warning/10 text-warning'}`}>{item.status === 'Sent' ? 'Sent to doctor' : item.status}</span>{item.status === 'Pending' && <p className="mt-3 text-xs text-ink/55">Waiting for hospital review.</p>}{item.status === 'Pending' && <button type="button" onClick={() => void cancel(item.id)} className="mt-5 block text-xs font-bold text-error">Cancel appointment</button>}</article>)}</div>
     {!loading && visible.length === 0 && <div className="mt-7 rounded-xl border border-dashed border-line p-8 text-center text-sm text-ink/55">No appointments yet. Book a visit to send a request to a hospital.</div>}
-    {open && <Modal title="Book an appointment" onClose={() => { setOpen(false); setFormError('') }}><form onSubmit={add} className="grid gap-4 sm:grid-cols-2"><label className="text-sm font-bold sm:col-span-2">Reason for visit<input required name="concern" className={field} /></label><label className="text-sm font-bold">Hospital<select required name="hospitalId" className={field} defaultValue=""><option value="" disabled>Select a verified hospital</option>{hospitals.map((hospital) => <option key={hospital.id} value={hospital.id}>{hospital.name}</option>)}</select></label><label className="text-sm font-bold">Department<select name="department" className={field}><option>General</option><option>Cardiology</option><option>Neurology</option><option>Orthopedics</option><option>Emergency</option></select></label><label className="text-sm font-bold">Date<input required min={localDate(0)} type="date" name="date" defaultValue={localDate(1)} className={field} /></label><label className="text-sm font-bold">Time<input required type="time" name="time" className={field} /></label>{hospitals.length === 0 && <p className="text-sm text-error sm:col-span-2">No verified hospitals are currently available.</p>}{formError && <p role="alert" className="rounded-lg bg-error/5 p-3 text-sm text-error sm:col-span-2">{formError}</p>}<p className="rounded-lg bg-surface p-3 text-xs leading-5 text-ink/55 sm:col-span-2">This request first goes to the hospital for review. A doctor sees it only after the hospital sends it onward.</p><button disabled={hospitals.length === 0} type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white disabled:opacity-50 sm:col-span-2">Send request to hospital</button></form></Modal>}
+    {open && <Modal title="Book an appointment" onClose={() => { setOpen(false); setFormError('') }}><form onSubmit={add} className="grid gap-4 sm:grid-cols-2"><label className="text-sm font-bold sm:col-span-2">Reason for visit<input required name="concern" className={field} /></label><label className="text-sm font-bold">Hospital<select required name="hospitalId" className={field} defaultValue=""><option value="" disabled>Select a hospital</option>{hospitals.map((hospital) => <option key={hospital.id} value={hospital.id}>{hospital.name}</option>)}</select></label><label className="text-sm font-bold">Department<select name="department" className={field}><option>General</option><option>Cardiology</option><option>Neurology</option><option>Orthopedics</option><option>Emergency</option></select></label><label className="text-sm font-bold">Date<input required min={localDate(0)} type="date" name="date" defaultValue={localDate(1)} className={field} /></label><label className="text-sm font-bold">Time<input required type="time" name="time" className={field} /></label>{hospitals.length === 0 && <p className="text-sm text-error sm:col-span-2">No hospitals are currently available.</p>}{formError && <p role="alert" className="rounded-lg bg-error/5 p-3 text-sm text-error sm:col-span-2">{formError}</p>}<p className="rounded-lg bg-surface p-3 text-xs leading-5 text-ink/55 sm:col-span-2">This request first goes to the hospital for review. A doctor sees it only after the hospital sends it onward.</p><button disabled={hospitals.length === 0} type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white disabled:opacity-50 sm:col-span-2">Send request to hospital</button></form></Modal>}
   </>
 }
 
@@ -833,12 +892,14 @@ export function SymptomsPage() {
 }
 
 export function SharedAccessPage() {
-  type HospitalPermission = { id: string; hospital_id: string; categories: string[]; expires_at: string; status: string; hospitals: { name: string } | { name: string }[] | null }
-  type AccessRequest = { id: string; purpose: string; categories: string[]; requested_duration_hours: number; status: string; created_at: string; hospitals: { name: string } | { name: string }[] | null }
-  type DoctorPermission = { id: string; doctor_profile_id: string; doctor_name: string; expires_at: string; revoked_at: string | null }
+  type HospitalPermission = { id: string; hospital_id: string; family_member_id: string | null; categories: string[]; expires_at: string; status: string; family_members: { full_name: string } | { full_name: string }[] | null; hospitals: { name: string } | { name: string }[] | null }
+  type AccessRequest = { id: string; purpose: string; categories: string[]; requested_duration_hours: number; status: string; created_at: string; family_member_id: string | null; family_members: { full_name: string } | { full_name: string }[] | null; hospitals: { name: string } | { name: string }[] | null }
+  type DoctorPermission = { id: string; doctor_profile_id: string; doctor_name: string; expires_at: string; revoked_at: string | null; family_member_id: string | null; family_member_name: string | null }
   const [items, setItems] = useState<HospitalPermission[]>([])
   const [requests, setRequests] = useState<AccessRequest[]>([])
   const [doctorGrants, setDoctorGrants] = useState<DoctorPermission[]>([])
+  const [familyMembers, setFamilyMembers] = useState<Array<{ id: string; full_name: string }>>([])
+  const [familyMemberId, setFamilyMemberId] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [busyId, setBusyId] = useState('')
@@ -851,14 +912,16 @@ export function SharedAccessPage() {
   async function refresh() {
     setError('')
     try {
-      const [nextRequests, nextPermissions, nextDoctorGrants] = await Promise.all([
+      const [nextRequests, nextPermissions, nextDoctorGrants, nextFamilyMembers] = await Promise.all([
         listPatientAccessRequests(),
         listHospitalPermissions(),
         listDoctorPermissions(),
+        listFamilyMembers(),
       ])
       setRequests(nextRequests as AccessRequest[])
       setItems(nextPermissions as HospitalPermission[])
       setDoctorGrants(nextDoctorGrants as DoctorPermission[])
+      setFamilyMembers(nextFamilyMembers.map(({ id, full_name }) => ({ id, full_name })))
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not load sharing permissions.')
     } finally {
@@ -878,9 +941,10 @@ export function SharedAccessPage() {
   async function grantAccess() {
     setGrantError('')
     try {
-      await grantDoctorAccess(doctorCode)
+      await grantDoctorAccess(doctorCode, 24, familyMemberId || undefined)
       setDoctorCode('')
       setDoctorPreview(null)
+      setFamilyMemberId('')
       await refresh()
     } catch (cause) {
       setGrantError(cause instanceof Error ? cause.message : 'Could not grant doctor access.')
@@ -935,17 +999,20 @@ export function SharedAccessPage() {
         ? <p className="mt-3 text-sm text-ink/55">No pending hospital requests.</p>
         : <div className="mt-4 grid gap-3">{requests.filter((request) => request.status === 'pending').map((request) => {
           const hospital = Array.isArray(request.hospitals) ? request.hospitals[0]?.name : request.hospitals?.name
+          const familyMember = Array.isArray(request.family_members) ? request.family_members[0]?.full_name : request.family_members?.full_name
           return <article key={request.id} className="rounded-lg border border-line p-4">
             <p className="font-bold">{hospital ?? 'Verified hospital'}</p>
+            {familyMember && <p className="mt-1 text-sm font-bold text-accent-dark">Request for {familyMember}’s profile</p>}
             <p className="mt-1 text-sm text-ink/55">{request.purpose} · {request.categories.join(', ')} · {request.requested_duration_hours} hours</p>
             <div className="mt-3 flex gap-2"><button type="button" disabled={busyId === request.id} onClick={() => void respond(request, true)} className="h-9 rounded-lg bg-accent-dark px-3 text-xs font-bold text-white disabled:opacity-50">Approve requested access</button><button type="button" disabled={busyId === request.id} onClick={() => void respond(request, false)} className="h-9 rounded-lg border border-line px-3 text-xs font-bold disabled:opacity-50">Reject</button></div>
           </article>
         })}</div>}
     </section>
     <section className="mt-5 rounded-xl border border-line bg-white p-5">
-      <h2 className="font-extrabold">Grant a doctor access to your patient profile</h2>
-      <p className="mt-1 text-sm text-ink/55">Enter or scan a doctor’s active five-minute profile link. The grant is time-limited and can be revoked.</p>
+      <h2 className="font-extrabold">Grant a doctor access to a profile</h2>
+      <p className="mt-1 text-sm text-ink/55">Choose your profile or one family member, then enter or scan the doctor’s active link. Access is time-limited and can be revoked.</p>
       <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+        <select value={familyMemberId} onChange={(event) => setFamilyMemberId(event.target.value)} aria-label="Profile to share with doctor" className="h-11 rounded-xl border border-line px-3 text-sm"><option value="">My profile</option>{familyMembers.map((member) => <option key={member.id} value={member.id}>{member.full_name}</option>)}</select>
         <input value={doctorCode} onChange={(event) => { setDoctorCode(event.target.value); setGrantError('') }} aria-label="Doctor access link" placeholder="Paste doctor share link" className="h-11 flex-1 rounded-xl border border-line px-3 text-sm" />
         <button type="button" onClick={() => setScanOpen(true)} className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-line px-4 text-sm font-bold"><QrCode size={16} />Scan code</button>
         <button type="button" disabled={!doctorPreview || Boolean(busyId)} onClick={() => void grantAccess()} className="h-11 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white disabled:opacity-50">Grant access</button>
@@ -955,7 +1022,7 @@ export function SharedAccessPage() {
       {grantError && <p role="alert" className="mt-3 text-sm text-error">{grantError}</p>}
       <div className="mt-5 grid gap-3">
         {doctorGrants.map((grant) => <article key={grant.id} className="flex flex-col gap-3 rounded-lg border border-line p-4 sm:flex-row sm:items-center">
-          <div className="flex-1"><p className="font-bold">{grant.doctor_name}</p><p className="mt-1 text-xs text-ink/50">Access expires {new Date(grant.expires_at).toLocaleString()}</p></div>
+          <div className="flex-1"><p className="font-bold">{grant.doctor_name}</p><p className="mt-1 text-xs text-ink/50">Access to {grant.family_member_name ?? 'your profile'} · expires {new Date(grant.expires_at).toLocaleString()}</p></div>
           {!grant.revoked_at && new Date(grant.expires_at) > new Date() ? <button type="button" disabled={busyId === grant.id} onClick={() => void revokeDoctorGrant(grant.id)} className="h-9 rounded-lg border border-error px-3 text-xs font-bold text-error disabled:opacity-50">Revoke doctor access</button> : <span className="text-xs text-ink/45">Access ended</span>}
         </article>)}
       </div>
@@ -963,7 +1030,8 @@ export function SharedAccessPage() {
     <section className="mt-7 grid gap-4">{items.map((item) => {
       const hospital = Array.isArray(item.hospitals) ? item.hospitals[0]?.name : item.hospitals?.name
       const active = item.status === 'active' && new Date(item.expires_at) > new Date()
-      return <article key={item.id} className="grid gap-4 rounded-xl border border-line bg-white p-5 sm:grid-cols-[1fr_auto] sm:items-center"><div><div className="flex items-center gap-2"><span className="grid h-9 w-9 place-items-center rounded-lg bg-surface text-accent-dark"><HeartPulse size={16} /></span><h2 className="font-extrabold">{hospital ?? 'Hospital'}</h2><span className={`rounded-full px-2 py-1 text-xs font-bold ${active ? 'bg-success/10 text-success' : 'bg-error/10 text-error'}`}>{active ? 'Active' : 'Ended'}</span></div><p className="mt-3 text-sm text-ink/55">Categories: {item.categories.join(', ')}</p><p className="mt-2 text-xs font-bold">Access until {new Date(item.expires_at).toLocaleString()}</p></div>{active && <button type="button" onClick={() => setRevoking(item)} className="h-10 rounded-xl border border-error px-4 text-sm font-bold text-error">Revoke access</button>}</article>
+      const familyMember = Array.isArray(item.family_members) ? item.family_members[0]?.full_name : item.family_members?.full_name
+      return <article key={item.id} className="grid gap-4 rounded-xl border border-line bg-white p-5 sm:grid-cols-[1fr_auto] sm:items-center"><div><div className="flex items-center gap-2"><span className="grid h-9 w-9 place-items-center rounded-lg bg-surface text-accent-dark"><HeartPulse size={16} /></span><h2 className="font-extrabold">{hospital ?? 'Hospital'}</h2><span className={`rounded-full px-2 py-1 text-xs font-bold ${active ? 'bg-success/10 text-success' : 'bg-error/10 text-error'}`}>{active ? 'Active' : 'Ended'}</span></div><p className="mt-3 text-sm text-ink/55">Access to {familyMember ?? 'your profile'} · categories: {item.categories.join(', ')}</p><p className="mt-2 text-xs font-bold">Access until {new Date(item.expires_at).toLocaleString()}</p></div>{active && <button type="button" onClick={() => setRevoking(item)} className="h-10 rounded-xl border border-error px-4 text-sm font-bold text-error">Revoke access</button>}</article>
     })}</section>
     {items.length === 0 && !loading && <div className="mt-5 rounded-xl border border-dashed border-line px-5 py-10 text-center"><p className="font-extrabold">No hospital access granted</p><p className="mt-2 text-sm text-ink/55">A hospital can request access after you share a temporary QR code.</p></div>}
     {scanOpen && <Modal title="Scan doctor profile code" onClose={() => setScanOpen(false)}><QrScanner instructions="Scan the doctor's temporary profile QR code to verify their identity." onScan={(code) => { setDoctorCode(code); setGrantError(''); setScanOpen(false) }} /></Modal>}

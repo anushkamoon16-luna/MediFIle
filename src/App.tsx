@@ -16,6 +16,7 @@ import {
 } from '@/pages/hospital/HospitalModule'
 import { DoctorAuthPage, DoctorDashboardPage, DoctorLayout, DoctorPatientsPage, DoctorProfilePage } from '@/pages/doctor/DoctorModule'
 import ShareDestinationPage from '@/pages/share/ShareDestinationPage'
+import AdminHospitalVerificationPage from '@/pages/admin/AdminHospitalVerificationPage'
 
 function App() {
   return (
@@ -45,7 +46,7 @@ function App() {
       </Route>
       <Route
         path="/admin"
-        element={<ProtectedRoute allowedRoles={['platform_admin']}><div className="grid min-h-screen place-items-center bg-surface p-5"><div className="rounded-2xl border border-line bg-white p-8 text-center"><h1 className="text-2xl font-extrabold">Platform administration</h1></div></div></ProtectedRoute>}
+        element={<ProtectedRoute allowedRoles={['platform_admin']}><AdminHospitalVerificationPage /></ProtectedRoute>}
       />
       <Route path="/privacy" element={<LandingPage />} />
       <Route path="/terms" element={<LandingPage />} />

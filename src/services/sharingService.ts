@@ -6,6 +6,7 @@ export type ResolvedPatientShare = {
   type: 'patient'
   profileId: string
   fullName: string
+  familyMemberId: string | null
 }
 
 export type ResolvedDoctorShare = {
@@ -59,6 +60,17 @@ export async function createShareToken(type: ShareType) {
   return { token, expiresAt: new Date(data).getTime() }
 }
 
+export async function createFamilyMemberShareToken(familyMemberId: string) {
+  const token = createRawToken()
+  const { data, error } = await supabase.rpc('create_family_member_share_token', {
+    token_hash: await hashToken(token),
+    family_member: familyMemberId,
+    lifetime_minutes: 5,
+  })
+  if (error) throw error
+  return { token, expiresAt: new Date(data).getTime() }
+}
+
 export async function revokeShareToken(token: string) {
   const { error } = await supabase.rpc('revoke_share_token', { token_hash: await hashToken(token) })
   if (error) throw error
@@ -74,9 +86,19 @@ export async function resolveShare(token: string, type: ShareType): Promise<Reso
   return data as ResolvedShare
 }
 
-export async function grantDoctorAccess(token: string, hours = 24) {
+export async function grantDoctorAccess(token: string, hours = 24, familyMemberId?: string) {
+  const tokenHash = await hashToken(extractShareToken(token, 'doctor'))
+  if (familyMemberId) {
+    const { error } = await supabase.rpc('grant_doctor_family_access', {
+      token_hash: tokenHash,
+      family_member: familyMemberId,
+      lifetime_hours: hours,
+    })
+    if (error) throw error
+    return
+  }
   const { error } = await supabase.rpc('grant_doctor_access', {
-    token_hash: await hashToken(extractShareToken(token, 'doctor')),
+    token_hash: tokenHash,
     lifetime_hours: hours,
   })
   if (error) throw error
@@ -85,7 +107,7 @@ export async function grantDoctorAccess(token: string, hours = 24) {
 export async function listPatientAccessRequests() {
   const { data, error } = await supabase
     .from('access_requests')
-    .select('id,purpose,categories,requested_duration_hours,status,created_at,hospitals(name)')
+    .select('id,purpose,categories,requested_duration_hours,status,created_at,family_member_id,family_members(full_name),hospitals(name)')
     .order('created_at', { ascending: false })
   if (error) throw error
   return data
@@ -100,7 +122,7 @@ export async function listDoctorPermissions() {
 export async function listHospitalPermissions() {
   const { data, error } = await supabase
     .from('access_permissions')
-    .select('id,hospital_id,categories,expires_at,status,hospitals(name)')
+    .select('id,hospital_id,family_member_id,categories,expires_at,status,family_members(full_name),hospitals(name)')
     .order('created_at', { ascending: false })
   if (error) throw error
   return data

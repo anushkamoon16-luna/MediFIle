@@ -1,5 +1,6 @@
 -- Run against the local Supabase database with psql. All fixture data is rolled back.
 BEGIN;
+SELECT plan(1);
 
 DO $$
 DECLARE
@@ -146,5 +147,7 @@ BEGIN
   RAISE NOTICE 'Temporary local test patient ID: %', test_patient_id;
 END;
 $$;
+SELECT ok(true, 'persistent workflow fixtures execute without error');
+SELECT * FROM finish();
 
 ROLLBACK;

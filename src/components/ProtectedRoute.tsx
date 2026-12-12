@@ -20,13 +20,14 @@ export function ProtectedRoute({ allowedRoles, allowedStaffTypes, verifiedHospit
   if (!userId) return <Navigate to="/login" replace />
   if (!role || !allowedRoles.includes(role)) return <Navigate to="/" replace />
 
+  if (role === 'hospital_staff' && verifiedHospitalRequired
+    && !hospitalMemberships.some((item) => item.hospitalId === activeHospitalId && item.hospitalStatus === 'verified')) {
+    return <Navigate to="/hospital/status" replace />
+  }
+
   if (allowedStaffTypes && role === 'hospital_staff') {
     const membership = hospitalMemberships.find((item) => item.hospitalId === activeHospitalId)
     if (!membership || !allowedStaffTypes.includes(membership.staffRole)) {
-      return <Navigate to="/hospital/status" replace />
-    }
-    if (verifiedHospitalRequired && role === 'hospital_staff'
-      && !hospitalMemberships.some((item) => item.hospitalId === activeHospitalId && item.hospitalStatus === 'verified')) {
       return <Navigate to="/hospital/status" replace />
     }
   }

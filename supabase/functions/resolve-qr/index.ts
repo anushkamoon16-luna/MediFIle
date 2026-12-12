@@ -22,7 +22,7 @@ Deno.serve(async (req: Request) => {
 
     const admin = createAdminClient()
     const { data: share, error: shareError } = await admin.from('share_tokens')
-      .select('profile_id,token_type,expires_at,revoked_at')
+      .select('profile_id,family_member_id,token_type,expires_at,revoked_at')
       .eq('token_hash', await tokenHash(token))
       .eq('token_type', type)
       .is('revoked_at', null)
@@ -32,27 +32,42 @@ Deno.serve(async (req: Request) => {
     if (!share) throw new Error('This share link is invalid, revoked, or expired')
 
     if (type === 'patient') {
-      const { data: staff, error: staffError } = await client.from('hospital_staff')
-        .select('hospital_id,hospitals!inner(status)')
-        .eq('profile_id', user.id)
-        .eq('is_active', true)
-        .eq('can_request_access', true)
-        .eq('hospitals.status', 'verified')
-        .limit(1)
-        .maybeSingle()
-      if (staffError) throw staffError
-      if (!staff) throw new Error('Only staff at a verified hospital can resolve patient share links')
+      if (share.profile_id !== user.id) {
+        const { data: staff, error: staffError } = await client.from('hospital_staff')
+          .select('hospital_id,hospitals!inner(status)')
+          .eq('profile_id', user.id)
+          .eq('is_active', true)
+          .eq('can_request_access', true)
+          .eq('hospitals.status', 'verified')
+          .limit(1)
+          .maybeSingle()
+        if (staffError) throw staffError
+        if (!staff) throw new Error('Only the profile owner or staff at a verified hospital can resolve patient share links')
+      }
 
-      const { data: profile, error: profileError } = await admin.from('profiles')
-        .select('id,full_name')
-        .eq('id', share.profile_id)
-        .single()
-      if (profileError) throw profileError
+      let fullName: string
+      if (share.family_member_id) {
+        const { data: familyMember, error: familyMemberError } = await admin.from('family_members')
+          .select('id,full_name')
+          .eq('id', share.family_member_id)
+          .eq('guardian_id', share.profile_id)
+          .single()
+        if (familyMemberError) throw familyMemberError
+        fullName = familyMember.full_name
+      } else {
+        const { data: profile, error: profileError } = await admin.from('profiles')
+          .select('full_name')
+          .eq('id', share.profile_id)
+          .single()
+        if (profileError) throw profileError
+        fullName = profile.full_name
+      }
 
       return new Response(JSON.stringify({
         type: 'patient',
-        profileId: profile.id,
-        fullName: profile.full_name,
+        profileId: share.profile_id,
+        fullName,
+        familyMemberId: share.family_member_id,
       }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
     }
 

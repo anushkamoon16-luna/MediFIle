@@ -1,66 +1,67 @@
 import { useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowLeft, Building2, Eye, EyeOff, HeartPulse, LockKeyhole, Mail, ShieldCheck, Stethoscope, UserRound } from 'lucide-react'
+import type { User } from '@supabase/supabase-js'
+import { signInWithPassword, signUpWithPassword } from '@/services/authService'
 import { supabase } from '@/lib/supabase'
 
 type AuthMode = 'login' | 'register'
-
 export function AuthPage({ mode }: { mode: AuthMode }) {
   const navigate = useNavigate()
   const location = useLocation()
   const [showPassword, setShowPassword] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const isRegister = mode === 'register'
   const requestedReturnTo = new URLSearchParams(location.search).get('returnTo')
-  const returnTo = requestedReturnTo?.startsWith('/hospital/invite/') ? requestedReturnTo : null
+  const returnTo = (requestedReturnTo?.startsWith('/hospital/invite/')
+    || (requestedReturnTo !== null && /^\/share\/(patient|doctor)\/[0-9a-f]{64}$/.test(requestedReturnTo)))
+    ? requestedReturnTo
+    : null
+
+  async function finishAuthentication(user: User) {
+    if (returnTo) {
+      navigate(returnTo)
+      return
+    }
+
+    const { data: profile, error: profileError } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .maybeSingle()
+    if (profileError) throw profileError
+    if (profile?.role === 'hospital_staff') navigate('/hospital')
+    else if (profile?.role === 'doctor') navigate('/doctor')
+    else if (profile?.role === 'platform_admin') navigate('/admin')
+    else navigate('/app')
+  }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setBusy(true)
     setError('')
+    setNotice('')
 
     const data = new FormData(event.currentTarget)
     const email = String(data.get('email'))
     const password = String(data.get('password'))
 
     try {
-      const auth = await import('@/services/authService')
       if (isRegister) {
-        const result = await auth.signUpWithPassword({
-          name: String(data.get('name')),
-          email,
-          password,
-        })
-        if (returnTo && !result.session) {
-          setError('Account created. Confirm your email, then sign in and open the invitation link again.')
+        const result = await signUpWithPassword({ name: String(data.get('name')), email, password })
+        if (!result.session) {
+          setNotice('Account created. Email confirmation is enabled for this project. Confirm your email, then log in.')
           return
         }
       } else {
-        await auth.signInWithPassword(email, password)
-        if (returnTo) {
-          navigate(returnTo)
-          return
-        }
-        const { data: authData } = await supabase.auth.getUser()
+        await signInWithPassword(email, password)
+        const { data: authData, error: authError } = await supabase.auth.getUser()
+        if (authError) throw authError
         if (authData.user) {
-          const { data: profile } = await supabase
-            .from('profiles')
-            .select('role')
-            .eq('id', authData.user.id)
-            .maybeSingle()
-          if (profile?.role === 'hospital_staff') {
-            navigate('/hospital/status')
-            return
-          }
-          if (profile?.role === 'doctor') {
-            navigate('/doctor')
-            return
-          }
-          if (profile?.role === 'platform_admin') {
-            navigate('/admin')
-            return
-          }
+          await finishAuthentication(authData.user)
+          return
         }
       }
       navigate(returnTo ?? '/app')
@@ -135,13 +136,14 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
                 <span className="relative block"><Mail className="absolute left-4 top-1/2 -translate-y-1/2 text-ink/35" size={18} /><input required type="email" name="email" autoComplete="email" className="h-12 w-full rounded-xl border border-line pl-11 pr-4 text-sm outline-none transition focus:border-accent" placeholder="you@example.com" /></span>
               </label>
               <label className="block">
-                <span className="mb-2 flex justify-between text-sm font-bold"><span>Password</span>{!isRegister && <button type="button" className="text-accent-dark hover:underline">Forgot password?</button>}</span>
+                <span className="mb-2 block text-sm font-bold">Password</span>
                 <span className="relative block"><LockKeyhole className="absolute left-4 top-1/2 -translate-y-1/2 text-ink/35" size={18} /><input required minLength={8} type={showPassword ? 'text' : 'password'} name="password" autoComplete={isRegister ? 'new-password' : 'current-password'} className="h-12 w-full rounded-xl border border-line pl-11 pr-12 text-sm outline-none transition focus:border-accent" placeholder="Minimum 8 characters" /><button type="button" onClick={() => setShowPassword((value) => !value)} className="absolute right-3 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-ink/45 hover:bg-surface" aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></span>
               </label>
               {isRegister && <label className="flex items-start gap-3 text-sm leading-5 text-ink/60"><input required type="checkbox" className="mt-1 h-4 w-4 accent-[#5B1343]" /><span>I agree to the Terms and acknowledge the Privacy Policy.</span></label>}
               {error && <p role="alert" className="rounded-xl border border-error/30 bg-error/5 px-4 py-3 text-sm font-bold text-error">{error}</p>}
               <button disabled={busy} type="submit" className="h-12 w-full rounded-xl bg-accent-dark text-sm font-extrabold text-white shadow-subtle transition hover:bg-[#3E0D30] disabled:cursor-wait disabled:opacity-60">{busy ? 'Please wait...' : isRegister ? 'Create account' : 'Log in'}</button>
             </form>
+            {notice && <p role="status" className="mt-4 rounded-xl border border-success/30 bg-success/5 px-4 py-3 text-sm font-bold text-success">{notice}</p>}
 
             <p className="mt-7 text-center text-sm text-ink/55">{isRegister ? 'Already have an account?' : 'New to MediFile?'} <Link to={`${isRegister ? '/login' : '/register'}${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ''}`} className="font-extrabold text-accent-dark hover:underline">{isRegister ? 'Log in' : 'Create account'}</Link></p>
           </div>

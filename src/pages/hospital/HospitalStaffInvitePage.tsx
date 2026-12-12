@@ -35,7 +35,7 @@ export function HospitalStaffInvitePage() {
         {accepted ? (
           <>
             <p role="status" className="mt-4 text-sm leading-6 text-ink/65">Your invitation was accepted. Your hospital access is ready.</p>
-            <Link to="/hospital/status" className="mt-6 inline-flex h-11 items-center rounded-xl bg-accent-dark px-5 text-sm font-bold text-white">Continue to hospital portal</Link>
+            <Link to="/hospital" className="mt-6 inline-flex h-11 items-center rounded-xl bg-accent-dark px-5 text-sm font-bold text-white">Continue to hospital portal</Link>
           </>
         ) : loading ? (
           <p role="status" className="mt-4 text-sm text-ink/60">Checking your sign-in...</p>

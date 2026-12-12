@@ -295,6 +295,50 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"hospital_appointments": {
+                  Row: {
+                    "accepted_by": string | null,"concern": string,"created_at": string,"created_by": string,"department": string,"doctor_name": string,"doctor_profile_id": string | null,"family_member_id": string | null,"hospital_id": string,"id": string,"notes": string | null,"patient_name": string,"patient_profile_id": string | null,"priority": string,"requested_by": string,"scheduled_date": string,"scheduled_time": string,"status": string,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "accepted_by"?: string | null,"concern": string,"created_at"?: string,"created_by"?: string,"department": string,"doctor_name"?: string,"doctor_profile_id"?: string | null,"family_member_id"?: string | null,"hospital_id": string,"id"?: string,"notes"?: string | null,"patient_name": string,"patient_profile_id"?: string | null,"priority"?: string,"requested_by"?: string,"scheduled_date": string,"scheduled_time": string,"status"?: string,"updated_at"?: string
+                  }
+                  Update: {
+                    "accepted_by"?: string | null,"concern"?: string,"created_at"?: string,"created_by"?: string,"department"?: string,"doctor_name"?: string,"doctor_profile_id"?: string | null,"family_member_id"?: string | null,"hospital_id"?: string,"id"?: string,"notes"?: string | null,"patient_name"?: string,"patient_profile_id"?: string | null,"priority"?: string,"requested_by"?: string,"scheduled_date"?: string,"scheduled_time"?: string,"status"?: string,"updated_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "hospital_appointments_created_by_fkey"
+      columns: ["created_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "hospital_appointments_doctor_profile_id_fkey"
+      columns: ["doctor_profile_id"]
+isOneToOne: false
+      referencedRelation: "doctor_profiles"
+      referencedColumns: ["profile_id"]
+    },{
+      foreignKeyName: "hospital_appointments_family_member_id_fkey"
+      columns: ["family_member_id"]
+isOneToOne: false
+      referencedRelation: "family_members"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "hospital_appointments_hospital_id_fkey"
+      columns: ["hospital_id"]
+isOneToOne: false
+      referencedRelation: "hospitals"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "hospital_appointments_patient_profile_id_fkey"
+      columns: ["patient_profile_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"hospitals": {
                   Row: {
                     "address": string | null,"created_at": string,"email": string | null,"id": string,"name": string,"phone": string | null,"registration_number": string,"status": Database["public"]['Enums']["hospital_status"],"updated_at": string,"verified_at": string | null,"verified_by": string | null
@@ -695,8 +739,23 @@ isOneToOne: true
 "is_platform_admin":
 { Args: Record<PropertyKey, never>; Returns: boolean
                            },
+"register_hospital":
+{ Args: { "document_paths"?: string[],"hospital_address"?: string | null,"hospital_email"?: string | null,"hospital_name": string,"hospital_phone"?: string | null,"registration_number": string }; Returns: Database["public"]["Tables"]["hospitals"]["Row"]
+                           },
+"resubmit_hospital_verification":
+{ Args: { "document_paths": string[],"target_hospital": string }; Returns: Database["public"]["Tables"]["hospitals"]["Row"]
+                           },
 "request_username_change":
 { Args: { "new_username": string,"reason"?: string }; Returns: string
+                           },
+"decide_hospital_verification":
+{ Args: { "decision": string,"review_notes"?: string | null,"target_hospital": string }; Returns: Database["public"]["Tables"]["hospitals"]["Row"]
+                           },
+"respond_to_hospital_appointment":
+{ Args: { "appointment_id": string,"response": string }; Returns: Database["public"]["Tables"]["hospital_appointments"]["Row"]
+                           },
+"reschedule_hospital_appointment":
+{ Args: { "appointment_id": string,"scheduled_date": string,"scheduled_time": string }; Returns: Database["public"]["Tables"]["hospital_appointments"]["Row"]
                            },
 "respond_access_request":
 { Args: { "approve": boolean,"categories"?: (Database["public"]['Enums']["record_category"])[],"hours": number,"record_ids"?: (string)[],"request_id": string }; Returns: {

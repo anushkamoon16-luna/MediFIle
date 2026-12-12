@@ -1,5 +1,5 @@
 export type LocalNotification = {
-  id: number
+  id: number | string
   title: string
   detail: string
   time: string

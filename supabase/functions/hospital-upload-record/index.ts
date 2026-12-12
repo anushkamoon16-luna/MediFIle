@@ -23,7 +23,7 @@ Deno.serve(async (req) => {
     if (staffError) throw staffError
     if (!staff) throw new Error('Forbidden')
 
-    const { data: permission, error: permissionError } = await client
+    let permissionQuery = client
       .from('access_permissions')
       .select('id, expires_at, status, categories')
       .eq('hospital_id', staff.hospital_id)
@@ -31,6 +31,10 @@ Deno.serve(async (req) => {
       .eq('status', 'active')
       .gte('expires_at', new Date().toISOString())
       .contains('categories', [body.category])
+    permissionQuery = body.family_member_id
+      ? permissionQuery.eq('family_member_id', body.family_member_id)
+      : permissionQuery.is('family_member_id', null)
+    const { data: permission, error: permissionError } = await permissionQuery
       .limit(1)
       .maybeSingle()
 

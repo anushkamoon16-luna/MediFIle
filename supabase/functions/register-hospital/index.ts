@@ -4,34 +4,29 @@ import { createAdminClient, requireUser } from '../_shared/auth.ts'
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
   try {
-    const { user } = await requireUser(req)
+    const { client, user } = await requireUser(req)
     const body = await req.json()
     const admin = createAdminClient()
-    const { data: hospital, error } = await admin.from('hospitals').insert({
-      name: body.name,
+    const documentPaths = body.document_paths
+    if (!Array.isArray(documentPaths) || documentPaths.length < 1 || documentPaths.length > 5
+      || documentPaths.some((path: unknown) => typeof path !== 'string' || !path.startsWith(`${user.id}/`))) {
+      throw new Error('Upload between one and five hospital verification documents')
+    }
+
+    await Promise.all(documentPaths.map(async (path: string) => {
+      const { error } = await admin.storage.from('hospital-verification').createSignedUrl(path, 60)
+      if (error) throw error
+    }))
+
+    const { data: hospital, error } = await client.rpc('register_hospital', {
+      hospital_name: body.name,
       registration_number: body.registration_number,
-      address: body.address,
-      phone: body.phone,
-      email: body.email,
-      status: 'pending',
-    }).select().single()
-    if (error) throw error
-
-    const { error: staffError } = await admin.from('hospital_staff').insert({
-      hospital_id: hospital.id,
-      profile_id: user.id,
-      staff_role: 'hospital_admin',
-      is_active: true,
-      can_request_access: false,
-      can_upload_records: false,
-      can_view_records: false,
+      hospital_address: body.address ?? null,
+      hospital_phone: body.phone ?? null,
+      hospital_email: body.email ?? user.email ?? null,
+      document_paths: documentPaths,
     })
-    if (staffError) throw staffError
-
-    const { error: profileError } = await admin.from('profiles')
-      .update({ role: 'hospital_staff' })
-      .eq('id', user.id)
-    if (profileError) throw profileError
+    if (error) throw error
 
     return new Response(JSON.stringify({ hospital }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
   } catch (error) {

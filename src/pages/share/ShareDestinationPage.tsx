@@ -21,10 +21,10 @@ export default function ShareDestinationPage() {
   }, [loading, userId, shareType, code])
 
   if (loading) return <ShareMessage title="Checking your MediFile session..." />
-  if (!userId) return <ShareMessage title="Sign in to open this secure share">
-    <Link to="/login" className="mt-5 inline-flex h-11 items-center justify-center rounded-xl bg-accent-dark px-5 text-sm font-bold text-white">Sign in</Link>
-  </ShareMessage>
   if (!shareType) return <ShareMessage title="This share link is invalid" />
+  if (!userId) return <ShareMessage title="Sign in to open this secure share">
+    <Link to={`/login?returnTo=${encodeURIComponent(`/share/${shareType}/${code ?? ''}`)}`} className="mt-5 inline-flex h-11 items-center justify-center rounded-xl bg-accent-dark px-5 text-sm font-bold text-white">Sign in</Link>
+  </ShareMessage>
   if (error) return <ShareMessage title="Could not open this share" detail={error} />
   if (!share) return <ShareMessage title="Loading secure profile..." />
 
@@ -40,7 +40,14 @@ export default function ShareDestinationPage() {
   }
 
   return (
-    <ShareCard icon={<UserRound size={28} />} eyebrow="MediFile patient profile" title={share.fullName} subtitle="Patient identity confirmed. Medical records remain private until the patient approves an access request." />
+    <ShareCard
+      icon={<UserRound size={28} />}
+      eyebrow={share.familyMemberId ? 'MediFile family member profile' : 'MediFile patient profile'}
+      title={share.fullName}
+      subtitle={share.familyMemberId
+        ? 'This code identifies only this family profile. Its guardian must approve any hospital access request.'
+        : 'Patient identity confirmed. Medical records remain private until the patient approves an access request.'}
+    />
   )
 }
 

@@ -8,7 +8,7 @@ async function requireCurrentUserId() {
 }
 
 export async function listMedicalRecords() {
-  const { data, error } = await supabase.from('medical_records').select('id,owner_profile_id,category,title,description,provider_name,record_date,verification_status,file_path,mime_type,size_bytes').is('deleted_at', null).order('record_date', { ascending: false })
+  const { data, error } = await supabase.from('medical_records').select('id,owner_profile_id,family_member_id,category,title,description,provider_name,record_date,verification_status,file_path,mime_type,size_bytes').is('deleted_at', null).order('record_date', { ascending: false })
   if (error) throw error
   return data
 }
@@ -90,22 +90,33 @@ export async function getRecordSignedUrl(recordId: string) {
 export async function listDoctorPatients() {
   const { data, error } = await supabase.rpc('list_doctor_patients')
   if (error) throw error
-  return data as Array<{ patient_profile_id: string; full_name: string; expires_at: string }>
+  return data as Array<{ patient_profile_id: string; full_name: string; expires_at: string; family_member_id: string | null }>
 }
 
-export async function getDoctorPatientSummary(patientId: string) {
-  const { data, error } = await supabase.rpc('get_doctor_patient_summary', { patient_id: patientId })
+export type ClinicalSummary = {
+  profile: { id: string; full_name: string; dob: string | null; phone: string | null; blood_group: string | null }
+  history: Array<{ type: string; title: string; details: string | null; start_date: string | null; end_date: string | null }>
+  symptoms: Array<{ recorded_at: string; symptom: string | null; severity: string | null; notes: string | null }>
+  allergies: Array<{ name: string; reaction: string | null; severity: string | null }>
+  allergies_summary: string
+  medications: Array<{ name: string; dosage: string | null; frequency: string | null }>
+  medications_summary: string
+  conditions: Array<{ name: string; status: string | null; notes: string | null }>
+  conditions_summary: string
+}
+
+export async function getDoctorPatientSummary(patientId: string, familyMemberId?: string | null) {
+  const { data, error } = await supabase.rpc('get_doctor_patient_summary', {
+    patient_id: patientId,
+    family_member_id: familyMemberId ?? null,
+  })
   if (error) throw error
-  return data as {
-    profile: { id: string; full_name: string; dob: string | null; phone: string | null; blood_group: string | null }
-    allergies: Array<{ name: string; reaction: string | null; severity: string | null }>
-    medications: Array<{ name: string; dosage: string | null; frequency: string | null }>
-    conditions: Array<{ name: string; status: string | null; notes: string | null }>
-  }
+  return data as ClinicalSummary
 }
 
 export async function createDoctorRecord(input: {
   patientId: string
+  familyMemberId?: string | null
   category: 'prescription' | 'blood_test' | 'xray' | 'other'
   title: string
   description: string
@@ -117,6 +128,7 @@ export async function createDoctorRecord(input: {
     title: input.title,
     description: input.description,
     record_date: input.date,
+    family_member_id: input.familyMemberId ?? null,
   })
   if (error) throw error
 }
@@ -211,7 +223,7 @@ export async function listConditions() {
 
 export async function listFamilyMembers() {
   const { data, error } = await supabase.from('family_members')
-    .select('id,full_name,dob,gender,relationship,health_status,allergies_summary,medications_summary,conditions_summary')
+    .select('id,full_name,dob,gender,relationship,health_status,allergies_summary,medications_summary,conditions_summary,medical_history_summary,symptoms_summary')
     .order('created_at', { ascending: true })
   if (error) throw error
   if (!data.length) return []
@@ -244,6 +256,8 @@ export async function saveFamilyMember(input: {
   allergies: string
   medications: string
   conditions: string
+  medicalHistory: string
+  symptoms: string
 }) {
   const gender = input.gender === 'Male' ? 'male'
     : input.gender === 'Female' ? 'female'
@@ -258,12 +272,14 @@ export async function saveFamilyMember(input: {
     allergies_summary: input.allergies,
     medications_summary: input.medications,
     conditions_summary: input.conditions,
+    medical_history_summary: input.medicalHistory,
+    symptoms_summary: input.symptoms,
   }
   const query = input.id
     ? supabase.from('family_members').update(values).eq('id', input.id)
     : supabase.from('family_members').insert({ ...values, guardian_id: await requireCurrentUserId() })
   const { data, error } = await query
-    .select('id,full_name,dob,gender,relationship,health_status,allergies_summary,medications_summary,conditions_summary')
+    .select('id,full_name,dob,gender,relationship,health_status,allergies_summary,medications_summary,conditions_summary,medical_history_summary,symptoms_summary')
     .single()
   if (error) throw error
   return data
