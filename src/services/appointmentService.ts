@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabase'
-import type { DemoAppointment } from '@/lib/demoAppointments'
+import type { Appointment } from '@/lib/appointments'
 import type { ClinicalSummary } from '@/services/patientDataService'
 
 type AppointmentRow = {
@@ -14,7 +14,7 @@ type AppointmentRow = {
   doctor_name: string
   scheduled_date: string
   scheduled_time: string
-  status: DemoAppointment['status']
+  status: Appointment['status']
   priority: string
   requested_by: 'hospital' | 'patient'
   accepted_by: string | null
@@ -22,7 +22,7 @@ type AppointmentRow = {
   hospitals: { name: string } | Array<{ name: string }> | null
 }
 
-function toAppointment(row: AppointmentRow): DemoAppointment & {
+function toAppointment(row: AppointmentRow): Appointment & {
   hospitalId: string
   doctorProfileId: string | null
   patientProfileId: string | null
@@ -206,7 +206,7 @@ export async function rescheduleDoctorAppointment(
 export async function updateHospitalAppointment(
   appointmentId: string | number,
   changes: Partial<{
-    status: DemoAppointment['status']
+    status: Appointment['status']
     doctorProfileId: string | null
     doctorName: string
     date: string

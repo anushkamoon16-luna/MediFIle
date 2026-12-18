@@ -18,6 +18,7 @@ export async function createMedicalRecord(input: {
   type: string
   description: string
   provider: string
+  familyMemberId?: string | null
   file?: File
 }) {
   const { data: authData, error: authError } = await supabase.auth.getUser()
@@ -28,6 +29,7 @@ export async function createMedicalRecord(input: {
   let filePath: string | null = null
   try {
     if (input.file) {
+      if (input.file.size === 0) throw new Error('Choose a file that is not empty.')
       if (input.file.size > 10 * 1024 * 1024) throw new Error('Medical record files must be 10 MB or smaller.')
       if (!['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(input.file.type)) {
         throw new Error('Choose a PDF, JPEG, PNG, or WebP file.')
@@ -51,6 +53,7 @@ export async function createMedicalRecord(input: {
     const { error } = await supabase.from('medical_records').insert({
       id: recordId,
       owner_profile_id: authData.user.id,
+      family_member_id: input.familyMemberId ?? null,
       category,
       title: input.description.trim(),
       description: input.description.trim(),
@@ -66,6 +69,69 @@ export async function createMedicalRecord(input: {
     if (filePath) {
       const { error: removeError } = await supabase.storage.from('medical-records').remove([filePath])
       if (removeError) console.error('Could not remove an unreferenced uploaded file.', removeError)
+    }
+    throw error
+  }
+}
+
+export async function updateMedicalRecord(recordId: string, input: {
+  date: string
+  type: string
+  description: string
+  provider: string
+  file?: File
+}) {
+  const { data: authData, error: authError } = await supabase.auth.getUser()
+  if (authError) throw authError
+  if (!authData.user) throw new Error('Sign in before editing a medical record.')
+
+  const category = input.type === 'Prescription'
+    ? 'prescription'
+    : input.type === 'Test report'
+      ? 'blood_test'
+      : input.type === 'Imaging report'
+        ? 'xray'
+        : 'other'
+  let filePath: string | null = null
+  try {
+    if (input.file) {
+      if (input.file.size === 0) throw new Error('Choose a file that is not empty.')
+      if (input.file.size > 10 * 1024 * 1024) throw new Error('Medical record files must be 10 MB or smaller.')
+      if (!['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(input.file.type)) {
+        throw new Error('Choose a PDF, JPEG, PNG, or WebP file.')
+      }
+      const extension = input.file.name.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '') || 'bin'
+      filePath = `${authData.user.id}/${recordId}/${crypto.randomUUID()}.${extension}`
+      const { error: uploadError } = await supabase.storage.from('medical-records').upload(filePath, input.file, {
+        contentType: input.file.type,
+        upsert: false,
+      })
+      if (uploadError) throw uploadError
+    }
+
+    const { data, error } = await supabase.from('medical_records')
+      .update({
+        category,
+        title: input.description.trim(),
+        description: input.description.trim(),
+        provider_name: input.provider.trim(),
+        record_date: input.date,
+        ...(filePath ? {
+          file_path: filePath,
+          mime_type: input.file?.type ?? null,
+          size_bytes: input.file?.size ?? null,
+        } : {}),
+      })
+      .eq('id', recordId)
+      .is('deleted_at', null)
+      .select('id')
+      .maybeSingle()
+    if (error) throw error
+    if (!data) throw new Error('Medical record was not found or cannot be edited.')
+  } catch (error) {
+    if (filePath) {
+      const { error: removeError } = await supabase.storage.from('medical-records').remove([filePath])
+      if (removeError) console.error('Could not remove an unreferenced replacement file.', removeError)
     }
     throw error
   }
@@ -136,7 +202,11 @@ export async function createDoctorRecord(input: {
 export async function listMedications() {
   const { data, error } = await supabase.from('medications').select('*').order('created_at', { ascending: false })
   if (error) throw error
-  return data
+  const allDays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+  return data.map((item) => ({
+    ...item,
+    daysOfWeek: item.days_of_week ?? allDays,
+  }))
 }
 
 export async function createMedication(input: {
@@ -145,13 +215,48 @@ export async function createMedication(input: {
   quantity: string
   times: string[]
   frequency: string
+  daysOfWeek: string[]
 }) {
   const { data, error } = await supabase.from('medications')
-    .insert({ ...input, owner_profile_id: await requireCurrentUserId(), active: true })
-    .select('id,name,dosage,quantity,times,frequency,active')
+    .insert({
+      name: input.name,
+      dosage: input.dosage,
+      quantity: input.quantity,
+      times: input.times,
+      frequency: input.frequency,
+      days_of_week: input.daysOfWeek,
+      owner_profile_id: await requireCurrentUserId(),
+      active: true,
+    })
+    .select('id,name,dosage,quantity,times,frequency,days_of_week,active')
     .single()
   if (error) throw error
-  return data
+  return { ...data, daysOfWeek: data.days_of_week ?? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] }
+}
+
+export async function updateMedication(id: string, input: {
+  name: string
+  dosage: string
+  quantity: string
+  times: string[]
+  frequency: string
+  daysOfWeek: string[]
+}) {
+  const { data, error } = await supabase.from('medications')
+    .update({
+      name: input.name,
+      dosage: input.dosage,
+      quantity: input.quantity,
+      times: input.times,
+      frequency: input.frequency,
+      days_of_week: input.daysOfWeek,
+    })
+    .eq('id', id)
+    .select('id,name,dosage,quantity,times,frequency,days_of_week,active')
+    .maybeSingle()
+  if (error) throw error
+  if (!data) throw new Error('Medication was not found or cannot be edited.')
+  return { ...data, daysOfWeek: data.days_of_week ?? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] }
 }
 
 export async function updateMedicationActive(id: string, active: boolean) {
@@ -205,6 +310,27 @@ export async function createCondition(input: {
     .select('id,name,diagnosed,status,notes')
     .single()
   if (error) throw error
+  return data
+}
+
+export async function updateCondition(id: string, input: {
+  name: string
+  diagnosed: string
+  status: string
+  notes: string
+}) {
+  const { data, error } = await supabase.from('conditions')
+    .update({
+      name: input.name,
+      diagnosed: input.diagnosed || null,
+      status: input.status,
+      notes: input.notes,
+    })
+    .eq('id', id)
+    .select('id,name,diagnosed,status,notes')
+    .maybeSingle()
+  if (error) throw error
+  if (!data) throw new Error('Condition was not found or cannot be edited.')
   return data
 }
 
@@ -309,12 +435,33 @@ export async function createMedicalHistory(input: {
       owner_profile_id: await requireCurrentUserId(),
       start_date: input.date,
       title: input.title,
-      type: input.category.toLowerCase(),
+      type: input.category.trim().toLowerCase().replace(/\s+/g, '_'),
       details: input.details,
     })
     .select('id,type,title,details,start_date')
     .single()
   if (error) throw error
+  return data
+}
+
+export async function updateMedicalHistory(id: string, input: {
+  date: string
+  title: string
+  category: string
+  details: string
+}) {
+  const { data, error } = await supabase.from('medical_history')
+    .update({
+      start_date: input.date,
+      title: input.title,
+      type: input.category.trim().toLowerCase().replace(/\s+/g, '_'),
+      details: input.details,
+    })
+    .eq('id', id)
+    .select('id,type,title,details,start_date')
+    .maybeSingle()
+  if (error) throw error
+  if (!data) throw new Error('Medical history entry was not found or cannot be edited.')
   return data
 }
 
@@ -405,7 +552,7 @@ export async function getSymptomAttachmentUrl(filePath: string) {
 
 export async function listDailySymptoms() {
   const { data, error } = await supabase.from('symptoms')
-    .select('recorded_at,mood,symptom,severity,weight_kg,sleep_hours,water_ml,activity,genital_health,notes')
+    .select('recorded_at,mood,symptom,severity,weight_kg,sleep_hours,water_ml,activity,genital_health,notes,body_temperature_c,digestive_symptoms,other_activities')
     .order('recorded_at', { ascending: false })
   if (error) throw error
   return data
@@ -415,24 +562,29 @@ export async function saveDailySymptom(input: {
   recordedAt: string
   mood: string
   symptoms: string[]
-  genitalHealth: string
+  genitalHealth: string[]
+  digestiveSymptoms: string[]
+  otherActivities: string[]
+  bodyTemperature: string
   weight: string
   sleep: string
   water: string
-  activity: string
+  activities: string[]
   notes: string
 }) {
-  const { error } = await supabase.rpc('save_symptom', {
-    recorded_at: input.recordedAt,
-    mood: input.mood || null,
-    symptom: input.symptoms.join(', '),
-    severity: null,
-    weight_kg: input.weight ? Number(input.weight) : null,
-    sleep_hours: input.sleep ? Number(input.sleep) : null,
-    water_ml: input.water ? Number(input.water) : null,
-    activity: input.activity || null,
-    genital_health: input.genitalHealth || null,
-    notes: input.notes || null,
+  const { error } = await supabase.rpc('save_daily_symptom_v2', {
+    p_recorded_at: input.recordedAt,
+    p_mood: input.mood || null,
+    p_symptom: input.symptoms.join(', ') || null,
+    p_weight_kg: input.weight ? Number(input.weight) : null,
+    p_sleep_hours: input.sleep ? Number(input.sleep) : null,
+    p_water_ml: input.water ? Number(input.water) : null,
+    p_activity: input.activities.join(', ') || null,
+    p_genital_health: input.genitalHealth.join(', ') || null,
+    p_notes: input.notes || null,
+    p_body_temperature_c: input.bodyTemperature ? Number(input.bodyTemperature) : null,
+    p_digestive_symptoms: input.digestiveSymptoms,
+    p_other_activities: input.otherActivities,
   })
   if (error) throw error
 }
@@ -449,7 +601,45 @@ export async function listAppointments() {
 }
 
 export async function listNotifications() {
-  const { data, error } = await supabase.from('notifications').select('*').order('created_at', { ascending: false })
+  const { data, error } = await supabase.from('notifications')
+    .select('id,type,title,body,link,read_at,created_at')
+    .order('created_at', { ascending: false })
   if (error) throw error
   return data
+}
+
+export async function createNotification(input: {
+  recipientProfileId: string
+  type: string
+  title: string
+  body: string
+  link?: string
+}) {
+  const { data, error } = await supabase.from('notifications').insert({
+    recipient_profile_id: input.recipientProfileId,
+    type: input.type,
+    title: input.title,
+    body: input.body,
+    link: input.link ?? null,
+  }).select('id,type,title,body,link,read_at,created_at').single()
+  if (error) throw error
+  return data
+}
+
+export async function markNotificationRead(notificationId: string) {
+  const { data, error } = await supabase.from('notifications')
+    .update({ read_at: new Date().toISOString() })
+    .eq('id', notificationId)
+    .is('read_at', null)
+    .select('id')
+    .maybeSingle()
+  if (error) throw error
+  if (!data) throw new Error('Notification was not found or is already read.')
+}
+
+export async function markAllNotificationsRead() {
+  const { error } = await supabase.from('notifications')
+    .update({ read_at: new Date().toISOString() })
+    .is('read_at', null)
+  if (error) throw error
 }

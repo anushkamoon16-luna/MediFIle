@@ -1,5 +1,14 @@
 BEGIN;
 
+CREATE TEMP TABLE profile_symptom_test_user (profile_id uuid NOT NULL);
+WITH inserted_user AS (
+  INSERT INTO auth.users(id, email)
+  VALUES (gen_random_uuid(), 'profile-symptom-test@example.invalid')
+  RETURNING id
+)
+INSERT INTO profile_symptom_test_user(profile_id)
+SELECT id FROM inserted_user;
+
 SELECT plan(1);
 
 SELECT lives_ok($test$
@@ -33,10 +42,8 @@ BEGIN
     RAISE EXCEPTION 'save_symptom execute grants are incorrect';
   END IF;
 
-  SELECT p.id INTO actor_id
-  FROM public.profiles p
-  ORDER BY p.created_at
-  LIMIT 1;
+  SELECT profile_id INTO actor_id
+  FROM profile_symptom_test_user;
   IF actor_id IS NULL THEN
     RAISE EXCEPTION 'Local RPC test requires an existing profile';
   END IF;

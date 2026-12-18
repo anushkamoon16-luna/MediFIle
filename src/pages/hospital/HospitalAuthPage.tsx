@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ArrowLeft, Building2, Eye, EyeOff, HeartPulse, LockKeyhole, Mail, ShieldCheck, UserRound } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
-import { signInWithPassword, signUpWithPassword } from '@/services/authService'
+import { ensureAccountProfile, signInWithPassword, signUpWithPassword } from '@/services/authService'
 import { registerHospital } from '@/services/hospitalService'
 import { useAuth } from '@/contexts/AuthContext'
 import { supabase } from '@/lib/supabase'
@@ -33,11 +33,21 @@ export function HospitalAuthPage({ mode }: { mode: 'login' | 'register' }) {
             name: String(form.get('administratorName')),
             email,
             password,
+            metadata: {
+              hospital_name: String(form.get('hospitalName')).trim(),
+              hospital_registration_number: String(form.get('registrationNumber')).trim(),
+              hospital_address: String(form.get('address')).trim(),
+              hospital_phone: String(form.get('phone')).trim(),
+            },
           })
           if (!result.session) {
-            setNotice('Account created. Confirm your email, then sign in and revisit this page to submit hospital details and verification documents.')
+            setNotice('Account created. Confirm your email, then sign in to complete hospital registration.')
             return
           }
+          if (!result.user) throw new Error('Your account was created but could not be loaded. Please log in to continue.')
+          await ensureAccountProfile(result.user)
+        } else {
+          await ensureAccountProfile(user)
         }
         await registerHospital({
           name: String(form.get('hospitalName')),
@@ -45,10 +55,43 @@ export function HospitalAuthPage({ mode }: { mode: 'login' | 'register' }) {
           address: String(form.get('address')) || undefined,
           phone: String(form.get('phone')) || undefined,
           email,
-          verificationDocuments: form.getAll('verificationDocuments').filter((file): file is File => file instanceof File),
+          verificationDocuments: form.getAll('verificationDocuments')
+            .filter((file): file is File => file instanceof File && file.size > 0),
         })
       } else {
-        await signInWithPassword(email, password)
+        const { user } = await signInWithPassword(email, password)
+        if (!user) throw new Error('Could not load your hospital account.')
+        const profile = await ensureAccountProfile(user)
+        if (profile.role !== 'hospital_staff') {
+          const { data: membership, error: membershipError } = await supabase
+            .from('hospital_staff')
+            .select('id')
+            .eq('profile_id', user.id)
+            .eq('is_active', true)
+            .limit(1)
+            .maybeSingle()
+          if (membershipError) throw membershipError
+          if (membership) {
+            await refresh()
+            navigate('/hospital')
+            return
+          }
+
+          const metadata = user.user_metadata
+          const hospitalName = metadata?.hospital_name
+          const registrationNumber = metadata?.hospital_registration_number
+          if (profile.role !== 'patient' || typeof hospitalName !== 'string' || typeof registrationNumber !== 'string') {
+            throw new Error('This account is not registered as hospital staff.')
+          }
+          await registerHospital({
+            name: hospitalName,
+            registrationNumber,
+            address: typeof metadata.hospital_address === 'string' ? metadata.hospital_address : undefined,
+            phone: typeof metadata.hospital_phone === 'string' ? metadata.hospital_phone : undefined,
+            email: user.email,
+            verificationDocuments: [],
+          })
+        }
       }
       await refresh()
       navigate('/hospital')
@@ -98,11 +141,6 @@ export function HospitalAuthPage({ mode }: { mode: 'login' | 'register' }) {
                   <Field label="Administrator full name" name="administratorName" icon={<UserRound size={18} />} placeholder="Full name" />
                   <Field label="Hospital address" name="address" icon={<Building2 size={18} />} placeholder="Complete address" required={false} />
                   <Field label="Hospital phone" name="phone" icon={<Mail size={18} />} placeholder="+91..." required={false} />
-                  <label className="block">
-                    <span className="mb-2 block text-sm font-bold">Verification documents</span>
-                    <input required multiple type="file" name="verificationDocuments" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" className="w-full rounded-xl border border-line p-3 text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-surface file:px-3 file:py-2 file:text-xs file:font-bold" />
-                    <span className="mt-2 block text-xs leading-5 text-ink/50">Upload 1–5 registration or licensing documents (PDF, JPG, PNG; up to 10 MB each).</span>
-                  </label>
                 </>
               )}
               <Field label="Email address" name="email" type="email" icon={<Mail size={18} />} placeholder="admin@hospital.org" />
@@ -117,8 +155,8 @@ export function HospitalAuthPage({ mode }: { mode: 'login' | 'register' }) {
                 </label>
               )}
               {error && <p role="alert" className="rounded-xl border border-error/30 bg-error/5 px-4 py-3 text-sm font-bold text-error">{error}</p>}
-              <button disabled={busy || authLoading} type="submit" className="h-12 w-full rounded-xl bg-accent-dark text-sm font-extrabold text-white shadow-subtle transition hover:bg-[#3E0D30] disabled:cursor-wait disabled:opacity-60">{busy ? 'Please wait...' : isRegister ? userId ? 'Submit for verification' : 'Create hospital account' : 'Log in'}</button>
-              <button type="button" onClick={() => navigate('/hospital')} className="h-11 w-full rounded-xl border border-line text-sm font-bold hover:bg-surface">Preview hospital portal</button>
+              <button disabled={busy || authLoading} type="submit" className="h-12 w-full rounded-xl bg-accent-dark text-sm font-extrabold text-white shadow-subtle transition hover:bg-[#3E0D30] disabled:cursor-wait disabled:opacity-60">{busy ? 'Please wait...' : isRegister ? userId ? 'Complete hospital registration' : 'Create hospital account' : 'Log in'}</button>
+              {!isRegister && <Link to="/reset-password?returnTo=%2Fhospital%2Flogin" className="block text-right text-xs font-bold text-accent-dark hover:underline">Forgot password?</Link>}
             </form>
             {notice && <p role="status" className="mt-4 rounded-xl border border-success/30 bg-success/5 px-4 py-3 text-sm font-bold text-success">{notice}</p>}
             <p className="mt-7 text-center text-sm text-ink/55">{isRegister ? 'Already registered?' : 'Need a hospital account?'} <Link to={isRegister ? '/hospital/login' : '/hospital/register'} className="font-extrabold text-accent-dark hover:underline">{isRegister ? 'Log in' : 'Register hospital'}</Link></p>

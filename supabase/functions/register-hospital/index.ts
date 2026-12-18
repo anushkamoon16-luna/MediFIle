@@ -8,9 +8,9 @@ Deno.serve(async (req) => {
     const body = await req.json()
     const admin = createAdminClient()
     const documentPaths = body.document_paths
-    if (!Array.isArray(documentPaths) || documentPaths.length < 1 || documentPaths.length > 5
+    if (!Array.isArray(documentPaths) || documentPaths.length > 5
       || documentPaths.some((path: unknown) => typeof path !== 'string' || !path.startsWith(`${user.id}/`))) {
-      throw new Error('Upload between one and five hospital verification documents')
+      throw new Error('Hospital registration accepts up to five documents owned by the signed-in user')
     }
 
     await Promise.all(documentPaths.map(async (path: string) => {

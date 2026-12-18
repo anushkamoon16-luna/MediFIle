@@ -4,12 +4,11 @@ import { useAuth, type AppRole, type StaffRole } from '@/contexts/AuthContext'
 type ProtectedRouteProps = {
   allowedRoles: AppRole[]
   allowedStaffTypes?: StaffRole[]
-  verifiedHospitalRequired?: boolean
   children?: React.ReactNode
 }
 
-export function ProtectedRoute({ allowedRoles, allowedStaffTypes, verifiedHospitalRequired = false, children }: ProtectedRouteProps) {
-  const { loading, authError, userId, role, hospitalMemberships, activeHospitalId, refresh } = useAuth()
+export function ProtectedRoute({ allowedRoles, allowedStaffTypes, children }: ProtectedRouteProps) {
+  const { loading, authError, membershipLoading, membershipError, userId, role, hospitalMemberships, activeHospitalId, refresh } = useAuth()
 
   if (loading) {
     return <div className="grid min-h-screen place-items-center text-sm font-bold text-ink/55">Loading MediFile...</div>
@@ -20,9 +19,11 @@ export function ProtectedRoute({ allowedRoles, allowedStaffTypes, verifiedHospit
   if (!userId) return <Navigate to="/login" replace />
   if (!role || !allowedRoles.includes(role)) return <Navigate to="/" replace />
 
-  if (role === 'hospital_staff' && verifiedHospitalRequired
-    && !hospitalMemberships.some((item) => item.hospitalId === activeHospitalId && item.hospitalStatus === 'verified')) {
-    return <Navigate to="/hospital/status" replace />
+  if (role === 'hospital_staff' && allowedRoles.includes('hospital_staff') && membershipLoading) {
+    return <div className="grid min-h-screen place-items-center text-sm font-bold text-ink/55">Loading hospital access...</div>
+  }
+  if (role === 'hospital_staff' && allowedRoles.includes('hospital_staff') && membershipError) {
+    return <div className="grid min-h-screen place-items-center p-5"><div className="max-w-md rounded-xl border border-error/30 bg-white p-6 text-center"><p role="alert" className="text-sm text-error">{membershipError}</p><button type="button" onClick={() => void refresh()} className="mt-4 rounded-lg bg-accent-dark px-4 py-2 text-sm font-bold text-white">Retry</button></div></div>
   }
 
   if (allowedStaffTypes && role === 'hospital_staff') {

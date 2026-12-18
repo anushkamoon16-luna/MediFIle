@@ -2,8 +2,7 @@ import { useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowLeft, Building2, Eye, EyeOff, HeartPulse, LockKeyhole, Mail, ShieldCheck, Stethoscope, UserRound } from 'lucide-react'
 import type { User } from '@supabase/supabase-js'
-import { signInWithPassword, signUpWithPassword } from '@/services/authService'
-import { supabase } from '@/lib/supabase'
+import { ensureAccountProfile, signInWithPassword, signUpWithPassword } from '@/services/authService'
 
 type AuthMode = 'login' | 'register'
 export function AuthPage({ mode }: { mode: AuthMode }) {
@@ -21,17 +20,12 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
     : null
 
   async function finishAuthentication(user: User) {
+    const profile = await ensureAccountProfile(user)
     if (returnTo) {
       navigate(returnTo)
       return
     }
 
-    const { data: profile, error: profileError } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .maybeSingle()
-    if (profileError) throw profileError
     if (profile?.role === 'hospital_staff') navigate('/hospital')
     else if (profile?.role === 'doctor') navigate('/doctor')
     else if (profile?.role === 'platform_admin') navigate('/admin')
@@ -50,21 +44,20 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
 
     try {
       if (isRegister) {
-        const result = await signUpWithPassword({ name: String(data.get('name')), email, password })
+        const result = await signUpWithPassword({ email, password })
         if (!result.session) {
           setNotice('Account created. Email confirmation is enabled for this project. Confirm your email, then log in.')
           return
         }
+        if (!result.user) throw new Error('Your account was created but could not be loaded. Please log in to continue.')
+        await finishAuthentication(result.user)
+        return
       } else {
-        await signInWithPassword(email, password)
-        const { data: authData, error: authError } = await supabase.auth.getUser()
-        if (authError) throw authError
-        if (authData.user) {
-          await finishAuthentication(authData.user)
-          return
-        }
+        const { user } = await signInWithPassword(email, password)
+        if (!user) throw new Error('Could not load your MediFile account.')
+        await finishAuthentication(user)
+        return
       }
-      navigate(returnTo ?? '/app')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Authentication failed')
     } finally {
@@ -125,12 +118,6 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
             </div>
 
             <form className="mt-8 space-y-5" onSubmit={submit}>
-              {isRegister && (
-                <label className="block">
-                  <span className="mb-2 block text-sm font-bold">Full name</span>
-                  <span className="relative block"><UserRound className="absolute left-4 top-1/2 -translate-y-1/2 text-ink/35" size={18} /><input required name="name" autoComplete="name" className="h-12 w-full rounded-xl border border-line pl-11 pr-4 text-sm outline-none transition focus:border-accent" placeholder="Your full name" /></span>
-                </label>
-              )}
               <label className="block">
                 <span className="mb-2 block text-sm font-bold">Email address</span>
                 <span className="relative block"><Mail className="absolute left-4 top-1/2 -translate-y-1/2 text-ink/35" size={18} /><input required type="email" name="email" autoComplete="email" className="h-12 w-full rounded-xl border border-line pl-11 pr-4 text-sm outline-none transition focus:border-accent" placeholder="you@example.com" /></span>
@@ -141,6 +128,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
               </label>
               {isRegister && <label className="flex items-start gap-3 text-sm leading-5 text-ink/60"><input required type="checkbox" className="mt-1 h-4 w-4 accent-[#5B1343]" /><span>I agree to the Terms and acknowledge the Privacy Policy.</span></label>}
               {error && <p role="alert" className="rounded-xl border border-error/30 bg-error/5 px-4 py-3 text-sm font-bold text-error">{error}</p>}
+              {!isRegister && <Link to="/reset-password?returnTo=%2Flogin" className="block text-right text-xs font-bold text-accent-dark hover:underline">Forgot password?</Link>}
               <button disabled={busy} type="submit" className="h-12 w-full rounded-xl bg-accent-dark text-sm font-extrabold text-white shadow-subtle transition hover:bg-[#3E0D30] disabled:cursor-wait disabled:opacity-60">{busy ? 'Please wait...' : isRegister ? 'Create account' : 'Log in'}</button>
             </form>
             {notice && <p role="status" className="mt-4 rounded-xl border border-success/30 bg-success/5 px-4 py-3 text-sm font-bold text-success">{notice}</p>}

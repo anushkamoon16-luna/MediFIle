@@ -1,9 +1,9 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 import LandingPage from '@/pages/landing/LandingPage'
 import { AuthPage } from '@/pages/auth/AuthPage'
+import { PasswordRecoveryPage } from '@/pages/auth/PasswordRecoveryPage'
 import DashboardPage from '@/pages/app/DashboardPage'
 import { HospitalAuthPage } from '@/pages/hospital/HospitalAuthPage'
-import { HospitalStatusPage } from '@/pages/hospital/HospitalStatusPage'
 import { HospitalStaffInvitePage } from '@/pages/hospital/HospitalStaffInvitePage'
 import { ProtectedRoute } from '@/components/ProtectedRoute'
 import {
@@ -24,13 +24,14 @@ function App() {
       <Route path="/" element={<LandingPage />} />
       <Route path="/login" element={<AuthPage mode="login" />} />
       <Route path="/register" element={<AuthPage mode="register" />} />
+      <Route path="/reset-password" element={<PasswordRecoveryPage />} />
       <Route path="/hospital/login" element={<HospitalAuthPage mode="login" />} />
       <Route path="/hospital/register" element={<HospitalAuthPage mode="register" />} />
       <Route path="/hospital/invite/:token" element={<HospitalStaffInvitePage />} />
       <Route element={<ProtectedRoute allowedRoles={['hospital_staff']} />}>
-        <Route path="/hospital/status" element={<HospitalStatusPage />} />
+        <Route path="/hospital/status" element={<Navigate to="/hospital" replace />} />
       </Route>
-      <Route element={<ProtectedRoute allowedRoles={['hospital_staff']} verifiedHospitalRequired />}>
+      <Route element={<ProtectedRoute allowedRoles={['hospital_staff']} />}>
         <Route path="/hospital" element={<HospitalLayout><HospitalDashboardPage /></HospitalLayout>} />
         <Route path="/hospital/patients" element={<HospitalLayout><HospitalPatientsPage /></HospitalLayout>} />
         <Route path="/hospital/appointments" element={<HospitalLayout><HospitalAppointmentsPage /></HospitalLayout>} />

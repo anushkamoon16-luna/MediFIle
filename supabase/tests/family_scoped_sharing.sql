@@ -45,8 +45,15 @@ BEGIN
     other_family_id, other_guardian_id, 'Other Fixture Family Member',
     '2017-01-01', 'Child', true
   );
-  INSERT INTO public.doctor_profiles(profile_id, registration_number, specialization)
-  VALUES (doctor_id, 'FAMILY-TEST-' || replace(doctor_id::text, '-', ''), 'Pediatrics');
+  UPDATE public.profiles SET role = 'doctor' WHERE id = doctor_id;
+  INSERT INTO public.doctor_profiles(
+    profile_id, registration_number, specialization,
+    verification_status, verified_at, verified_by
+  )
+  VALUES (
+    doctor_id, 'FAMILY-TEST-' || replace(doctor_id::text, '-', ''),
+    'Pediatrics', 'verified', now(), staff_id
+  );
   INSERT INTO public.doctor_patient_permissions(
     patient_profile_id, doctor_profile_id, family_member_id, expires_at
   )

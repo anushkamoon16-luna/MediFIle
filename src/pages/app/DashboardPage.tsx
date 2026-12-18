@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
+import { useAuth } from '@/contexts/AuthContext'
 import {
   Activity,
   Bell,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react'
 import { AppointmentsPage, AllergiesPage, ConditionsPage, DashboardOverview, FamilyProfilesPage, MedicalHistoryPage, MediFileCardPage, MedicationsPage, NotificationsPage, ProfilePage, RecordsManager, SharedAccessPage } from '@/pages/app/DashboardFeatures'
 import SymptomTrackerPage from '@/pages/app/SymptomTrackerPage'
+import { listNotifications } from '@/services/patientDataService'
 import { getPatientProfile } from '@/services/profileService'
 
 const navigation = [
@@ -60,6 +62,10 @@ export default function DashboardPage() {
   const [menuOpen, setMenuOpen] = useState(false)
   const [profileName, setProfileName] = useState<string | null>(null)
   const [profileError, setProfileError] = useState('')
+  const [hasUnreadNotifications, setHasUnreadNotifications] = useState(false)
+  const [notificationError, setNotificationError] = useState('')
+  const [signOutError, setSignOutError] = useState('')
+  const { signOut } = useAuth()
   const path = location.pathname
 
   useEffect(() => {
@@ -73,6 +79,20 @@ export default function DashboardPage() {
       })
     return () => { active = false }
   }, [])
+
+  useEffect(() => {
+    let active = true
+    listNotifications()
+      .then((notifications) => {
+        if (!active) return
+        setHasUnreadNotifications(notifications.some((item) => item.read_at === null))
+        setNotificationError('')
+      })
+      .catch((cause) => {
+        if (active) setNotificationError(cause instanceof Error ? cause.message : 'Could not load notifications.')
+      })
+    return () => { active = false }
+  }, [path])
 
   function updateProfileName(name: string) {
     setProfileName(name)
@@ -93,9 +113,9 @@ export default function DashboardPage() {
       <div className="md:pl-64">
         <header className="sticky top-0 z-40 flex h-20 items-center justify-between border-b border-line bg-white px-5 lg:px-8">
           <div className="flex items-center gap-3"><button type="button" onClick={() => setMenuOpen(true)} className="grid h-10 w-10 place-items-center rounded-lg border border-line md:hidden" aria-label="Open navigation"><Menu size={19} /></button><p className="hidden text-sm font-bold text-ink/55 sm:block">{titleMap[path] ?? 'Dashboard'}</p></div>
-          <div className="flex items-center gap-2"><Link to="/app/notifications" className="relative grid h-10 w-10 place-items-center rounded-lg border border-line" aria-label="Notifications"><Bell size={18} /><span className="absolute right-2 top-2 h-2 w-2 rounded-full border-2 border-white bg-error" /></Link><Link to="/app/profile" aria-label={profileName ? `Profile: ${profileName}` : 'Profile'} className="flex h-10 items-center gap-2 rounded-lg border border-line px-2"><span className="grid h-7 w-7 place-items-center rounded-full bg-accent-dark text-xs font-extrabold text-white">{initials}</span>{profileName && <span className="hidden text-xs font-bold sm:block">{profileName}</span>}</Link></div>
+          <div className="flex items-center gap-2"><Link to="/app/notifications" className="relative grid h-10 w-10 place-items-center rounded-lg border border-line" aria-label="Notifications"><Bell size={18} />{hasUnreadNotifications && <span className="absolute right-2 top-2 h-2 w-2 rounded-full border-2 border-white bg-error" aria-label="Unread notifications" />}</Link><Link to="/app/profile" aria-label={profileName ? `Profile: ${profileName}` : 'Profile'} className="flex h-10 items-center gap-2 rounded-lg border border-line px-2"><span className="grid h-7 w-7 place-items-center rounded-full bg-accent-dark text-xs font-extrabold text-white">{initials}</span>{profileName && <span className="hidden text-xs font-bold sm:block">{profileName}</span>}</Link><button type="button" onClick={() => { setSignOutError(''); void signOut().catch((cause) => setSignOutError(cause instanceof Error ? cause.message : 'Could not sign out.')) }} className="h-10 rounded-lg border border-line px-3 text-xs font-bold">Sign out</button></div>
         </header>
-        <main className="p-5 lg:p-8">{profileError && !profileName && <p role="alert" className="mb-4 rounded-lg bg-error/5 p-3 text-sm text-error">{profileError}</p>}{path === '/app/records' ? <RecordsManager /> : path === '/app/family' ? <FamilyProfilesPage /> : path === '/app/medications' ? <MedicationsPage /> : path === '/app/allergies' ? <AllergiesPage /> : path === '/app/conditions' ? <ConditionsPage /> : path === '/app/symptoms' ? <SymptomTrackerPage /> : path === '/app/history' ? <MedicalHistoryPage /> : path === '/app/shared-access' ? <SharedAccessPage /> : path === '/app/profile' ? <ProfilePage onNameChange={updateProfileName} /> : path === '/app/card' ? <MediFileCardPage /> : path === '/app/notifications' ? <NotificationsPage /> : path === '/app/appointments' ? <AppointmentsPage /> : <DashboardOverview />}</main>
+        <main className="p-5 lg:p-8">{signOutError && <p role="alert" className="mb-4 rounded-lg bg-error/5 p-3 text-sm text-error">{signOutError}</p>}{profileError && !profileName && <p role="alert" className="mb-4 rounded-lg bg-error/5 p-3 text-sm text-error">{profileError}</p>}{notificationError && <p role="alert" className="mb-4 rounded-lg bg-error/5 p-3 text-sm text-error">{notificationError}</p>}{path === '/app/records' ? <RecordsManager /> : path === '/app/family' ? <FamilyProfilesPage /> : path === '/app/medications' ? <MedicationsPage /> : path === '/app/allergies' ? <AllergiesPage /> : path === '/app/conditions' ? <ConditionsPage /> : path === '/app/symptoms' ? <SymptomTrackerPage /> : path === '/app/history' ? <MedicalHistoryPage /> : path === '/app/shared-access' ? <SharedAccessPage /> : path === '/app/profile' ? <ProfilePage onNameChange={updateProfileName} /> : path === '/app/card' ? <MediFileCardPage /> : path === '/app/notifications' ? <NotificationsPage /> : path === '/app/appointments' ? <AppointmentsPage /> : <DashboardOverview />}</main>
       </div>
     </div>
   )

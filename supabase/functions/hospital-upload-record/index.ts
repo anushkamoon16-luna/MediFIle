@@ -9,7 +9,16 @@ Deno.serve(async (req) => {
     const body = await req.json()
 
     const hospitalId = body.hospital_id
-    if (typeof hospitalId !== 'string') throw new Error('Hospital selection is required')
+    if (typeof hospitalId !== 'string'
+      || typeof body.patient_profile_id !== 'string'
+      || typeof body.title !== 'string'
+      || !body.title.trim()
+      || typeof body.record_date !== 'string'
+      || !/^\d{4}-\d{2}-\d{2}$/.test(body.record_date)
+      || new Date(`${body.record_date}T00:00:00Z`).toISOString().slice(0, 10) !== body.record_date
+      || !['blood_test', 'prescription', 'discharge_summary', 'other'].includes(body.category)) {
+      throw new Error('A valid hospital, patient, title, category, and record date are required')
+    }
 
     const { data: staff, error: staffError } = await client
       .from('hospital_staff')
@@ -40,14 +49,17 @@ Deno.serve(async (req) => {
 
     if (permissionError) throw permissionError
     if (!permission) throw new Error('Active patient permission required')
-    if (!body.title || !body.record_date || !body.category) throw new Error('Record title, category, and date are required')
-
     const admin = createAdminClient()
     const recordId = crypto.randomUUID()
     let recordPath: string | null = null
     let binary: Uint8Array | null = null
 
     if (body.file_base64) {
+      if (typeof body.file_base64 !== 'string' || typeof body.extension !== 'string'
+        || body.file_base64.length > 14 * 1024 * 1024
+        || !/^[A-Za-z0-9+/]*={0,2}$/.test(body.file_base64)) {
+        throw new Error('Invalid attachment payload')
+      }
       if (!['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(body.mime_type)) {
         throw new Error('Unsupported file type')
       }

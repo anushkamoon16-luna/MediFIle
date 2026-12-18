@@ -5,10 +5,8 @@ import type { ClinicalSummary } from '@/services/patientDataService'
 async function uploadVerificationDocuments(files: File[]) {
   const { data: { user }, error: userError } = await supabase.auth.getUser()
   if (userError) throw userError
-  if (!user) throw new Error('Sign in before submitting hospital verification documents.')
-  if (files.length < 1 || files.length > 5) {
-    throw new Error('Upload between one and five hospital verification documents.')
-  }
+  if (!user) throw new Error('Sign in before registering a hospital.')
+  if (files.length > 5) throw new Error('Upload no more than five hospital registration documents.')
 
   const documentPaths: string[] = []
   for (const file of files) {
@@ -36,9 +34,9 @@ export async function registerHospital(input: {
   address?: string
   phone?: string
   email?: string
-  verificationDocuments: File[]
+  verificationDocuments?: File[]
 }) {
-  const documentPaths = await uploadVerificationDocuments(input.verificationDocuments)
+  const documentPaths = await uploadVerificationDocuments(input.verificationDocuments ?? [])
   const { data, error } = await supabase.functions.invoke('register-hospital', {
     body: {
       name: input.name,
@@ -159,7 +157,21 @@ export async function uploadHospitalRecord(input: {
   title: string
   category: 'blood_test' | 'prescription' | 'discharge_summary' | 'other'
   date: string
+  file?: File
 }) {
+  let fileBase64: string | undefined
+  if (input.file) {
+    if (input.file.size > 10 * 1024 * 1024) throw new Error('Medical record files must be 10 MB or smaller.')
+    if (!['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(input.file.type)) {
+      throw new Error('Choose a PDF, JPEG, PNG, or WebP file.')
+    }
+    const bytes = new Uint8Array(await input.file.arrayBuffer())
+    let binary = ''
+    for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+    }
+    fileBase64 = btoa(binary)
+  }
   const { data, error } = await supabase.functions.invoke('hospital-upload-record', {
     body: {
       hospital_id: input.hospitalId,
@@ -168,6 +180,11 @@ export async function uploadHospitalRecord(input: {
       title: input.title,
       category: input.category,
       record_date: input.date,
+      ...(input.file && {
+        file_base64: fileBase64,
+        mime_type: input.file.type,
+        extension: input.file.name.split('.').pop(),
+      }),
     },
   })
   if (error) throw error

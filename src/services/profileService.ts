@@ -6,9 +6,11 @@ export type PatientProfile = {
   dob: string
   phone: string
   email: string
+  authEmail: string
   bloodGroup: string
   height: string
   weight: string
+  avatarUrl: string | null
 }
 
 export type DoctorProfile = {
@@ -29,24 +31,34 @@ export async function getPatientProfile(): Promise<PatientProfile> {
   if (!authData.user) throw new Error('Sign in to view your profile.')
 
   const [{ data: profile, error: profileError }, { data: health, error: healthError }] = await Promise.all([
-    supabase.from('profiles').select('id,full_name,dob,phone,email').eq('id', authData.user.id).single(),
+    supabase.from('profiles').select('id,full_name,dob,phone,email,avatar_path').eq('id', authData.user.id).single(),
     supabase.from('health_profile').select('blood_group,height_cm,weight_kg').eq('profile_id', authData.user.id).maybeSingle(),
   ])
   if (profileError) throw profileError
   if (healthError) throw healthError
+  let avatarUrl: string | null = null
+  if (profile.avatar_path) {
+    const { data: avatar, error: avatarError } = await supabase.storage
+      .from('avatars')
+      .createSignedUrl(profile.avatar_path, 60 * 60)
+    if (avatarError) throw avatarError
+    avatarUrl = avatar.signedUrl
+  }
   return {
     id: profile.id,
     name: profile.full_name,
     dob: profile.dob ?? '',
     phone: profile.phone ?? '',
     email: profile.email ?? authData.user.email ?? '',
+    authEmail: authData.user.email ?? '',
     bloodGroup: health?.blood_group ?? '',
     height: health?.height_cm?.toString() ?? '',
     weight: health?.weight_kg?.toString() ?? '',
+    avatarUrl,
   }
 }
 
-export async function savePatientProfile(profile: Omit<PatientProfile, 'id'>) {
+export async function savePatientProfile(profile: Omit<PatientProfile, 'id' | 'authEmail' | 'avatarUrl'>) {
   const { error } = await supabase.rpc('save_profile', {
     full_name: profile.name.trim(),
     dob: profile.dob || null,
@@ -57,6 +69,45 @@ export async function savePatientProfile(profile: Omit<PatientProfile, 'id'>) {
     weight_kg: profile.weight ? Number(profile.weight) : null,
   })
   if (error) throw error
+}
+
+export async function uploadPatientAvatar(file: File) {
+  const allowedTypes: Record<string, string> = {
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+  }
+  const extension = allowedTypes[file.type]
+  if (!extension) throw new Error('Choose a JPEG, PNG, or WebP profile photo.')
+  if (file.size > 2 * 1024 * 1024) throw new Error('Profile photos must be 2 MB or smaller.')
+
+  const { data: authData, error: authError } = await supabase.auth.getUser()
+  if (authError) throw authError
+  if (!authData.user) throw new Error('Sign in before saving a profile photo.')
+
+  const filePath = `${authData.user.id}/${crypto.randomUUID()}.${extension}`
+  const avatarStorage = supabase.storage.from('avatars')
+  const { error: uploadError } = await avatarStorage.upload(filePath, file, {
+    contentType: file.type,
+    upsert: false,
+  })
+  if (uploadError) throw uploadError
+
+  try {
+    const { data: avatar, error: avatarError } = await avatarStorage.createSignedUrl(filePath, 60 * 60)
+    if (avatarError) throw avatarError
+
+    const { error: profileError } = await supabase.from('profiles')
+      .update({ avatar_path: filePath })
+      .eq('id', authData.user.id)
+    if (profileError) throw profileError
+
+    return { path: filePath, url: avatar.signedUrl }
+  } catch (cause) {
+    const { error: cleanupError } = await avatarStorage.remove([filePath])
+    if (cleanupError) console.error('Could not remove an unreferenced profile photo.', cleanupError)
+    throw cause
+  }
 }
 
 export async function getDoctorProfile(): Promise<DoctorProfile> {

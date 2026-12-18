@@ -23,6 +23,9 @@ export type ResolvedDoctorShare = {
 
 export type ResolvedShare = ResolvedPatientShare | ResolvedDoctorShare
 
+type ShareToken = { token: string; expiresAt: number }
+const pendingShareTokenCreations = new Map<string, Promise<ShareToken>>()
+
 export function extractShareToken(value: string, expectedType: ShareType) {
   const raw = value.trim()
   let token = raw
@@ -43,32 +46,47 @@ function createRawToken() {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
+function createShareTokenOnce(key: string, create: () => Promise<ShareToken>) {
+  const pending = pendingShareTokenCreations.get(key)
+  if (pending) return pending
+
+  const creation = create().finally(() => {
+    if (pendingShareTokenCreations.get(key) === creation) pendingShareTokenCreations.delete(key)
+  })
+  pendingShareTokenCreations.set(key, creation)
+  return creation
+}
+
 async function hashToken(token: string) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
 export async function createShareToken(type: ShareType) {
-  const token = createRawToken()
-  const tokenHash = await hashToken(token)
-  const { data, error } = await supabase.rpc('create_share_token', {
-    token_hash: tokenHash,
-    token_type: type,
-    lifetime_minutes: 5,
+  return createShareTokenOnce(type, async () => {
+    const token = createRawToken()
+    const tokenHash = await hashToken(token)
+    const { data, error } = await supabase.rpc('create_share_token', {
+      token_hash: tokenHash,
+      token_type: type,
+      lifetime_minutes: 5,
+    })
+    if (error) throw error
+    return { token, expiresAt: new Date(data).getTime() }
   })
-  if (error) throw error
-  return { token, expiresAt: new Date(data).getTime() }
 }
 
 export async function createFamilyMemberShareToken(familyMemberId: string) {
-  const token = createRawToken()
-  const { data, error } = await supabase.rpc('create_family_member_share_token', {
-    token_hash: await hashToken(token),
-    family_member: familyMemberId,
-    lifetime_minutes: 5,
+  return createShareTokenOnce(`family:${familyMemberId}`, async () => {
+    const token = createRawToken()
+    const { data, error } = await supabase.rpc('create_family_member_share_token', {
+      token_hash: await hashToken(token),
+      family_member: familyMemberId,
+      lifetime_minutes: 5,
+    })
+    if (error) throw error
+    return { token, expiresAt: new Date(data).getTime() }
   })
-  if (error) throw error
-  return { token, expiresAt: new Date(data).getTime() }
 }
 
 export async function revokeShareToken(token: string) {

@@ -6,14 +6,12 @@ import {
 } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { QrScanner } from '@/components/QrScanner'
-import { formatAppointmentDate, formatAppointmentTime, localDate, type DemoAppointment } from '@/lib/demoAppointments'
+import { formatAppointmentDate, formatAppointmentTime, localDate, localDateFromDate, type Appointment } from '@/lib/appointments'
 import { linkDoctorToHospital } from '@/services/sharingService'
-import type { LocalMedicalRecord } from '@/lib/localMedicalRecords'
-import { addLocalNotification, type LocalNotification } from '@/lib/localNotifications'
-import { useSharedStoredState } from '@/lib/sharedStore'
+import type { MedicalRecord } from '@/lib/medicalRecordTypes'
 import { createAccessRequest } from '@/services/backendService'
 import { createHospitalAdmission, createHospitalDepartment, createHospitalStaffInvitation, getHospitalPatientSummary, getHospitalProfile, listHospitalDepartments, listHospitalDoctors, listHospitalNursingStaff, listHospitalPatientRequests, resolveMediFileCode, saveHospitalProfile, setHospitalAdmissionStatus, setHospitalStaffActive, unlinkDoctorFromHospital, updateHospitalDepartment, uploadHospitalRecord } from '@/services/hospitalService'
-import { listMedicalRecords } from '@/services/patientDataService'
+import { createNotification, listMedicalRecords, listNotifications, markNotificationRead } from '@/services/patientDataService'
 import type { ClinicalSummary } from '@/services/patientDataService'
 import { createHospitalAppointment, listHospitalAppointments, updateHospitalAppointment } from '@/services/appointmentService'
 import { supabase } from '@/lib/supabase'
@@ -35,7 +33,7 @@ type HospitalPatient = {
   expectedDischargeDate?: string
 }
 
-type HospitalAppointment = DemoAppointment & {
+type HospitalAppointment = Appointment & {
   hospitalId: string
   doctorProfileId: string | null
   patientProfileId: string | null
@@ -104,14 +102,6 @@ function doctorMatchesDepartment(doctor: HospitalStaffMember, department: string
     || specialty === target || specialty.includes(target) || target.includes(specialty)
 }
 
-function clearDashboardOverrides() {
-  localStorage.removeItem('medifile-hospital-dashboard-overrides')
-}
-
-function useStoredState<T>(key: string, initial: T) {
-  return useSharedStoredState(key, initial)
-}
-
 async function loadHospitalPatients(hospitalId: string): Promise<HospitalPatient[]> {
   const [requestRows, admissionRows] = await Promise.all([
     listHospitalPatientRequests(hospitalId),
@@ -134,7 +124,7 @@ async function loadHospitalPatients(hospitalId: string): Promise<HospitalPatient
       summary: request.purpose,
       room: 'Not admitted',
       updated: new Date(request.created_at).toLocaleString(),
-      visitDay: new Date(request.created_at).toDateString() === new Date().toDateString() ? 'Today' : 'Yesterday',
+      visitDay: formatAppointmentDate(localDateFromDate(new Date(request.created_at))),
       hasVisited: false,
       source: 'request',
     }
@@ -154,7 +144,7 @@ async function loadHospitalPatients(hospitalId: string): Promise<HospitalPatient
     summary: admission.department,
     room: admission.room || admission.department,
     updated: new Date(admission.created_at).toLocaleString(),
-    visitDay: new Date(admission.created_at).toDateString() === new Date().toDateString() ? 'Today' : 'Yesterday',
+    visitDay: formatAppointmentDate(localDateFromDate(new Date(admission.created_at))),
     hasVisited: true,
     department: admission.department,
     expectedDischargeDate: admission.expected_discharge_date ?? undefined,
@@ -198,22 +188,55 @@ function EmptyState({ title, detail }: { title: string; detail: string }) {
 export function HospitalLayout({ children }: { children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
-  const [selectedNotification, setSelectedNotification] = useState<LocalNotification | null>(null)
-  const [notifications, setNotifications] = useStoredState<LocalNotification[]>('medifile-hospital-notifications', [])
+  const [signOutError, setSignOutError] = useState('')
+  const [notifications, setNotifications] = useState<Awaited<ReturnType<typeof listNotifications>>>([])
+  const [selectedNotification, setSelectedNotification] = useState<(typeof notifications)[number] | null>(null)
+  const [notificationError, setNotificationError] = useState('')
   const location = useLocation()
-  const { hospitalMemberships, activeHospitalId, setActiveHospitalId, signOut } = useAuth()
+  const { hospitalMemberships, activeHospitalId, setActiveHospitalId, signOut, userId } = useAuth()
   useEffect(() => {
-    function refreshNotifications() {
-      const saved = localStorage.getItem('medifile-hospital-notifications')
-      if (saved) setNotifications(JSON.parse(saved) as LocalNotification[])
+    if (!userId) {
+      setNotifications([])
+      return
     }
-    window.addEventListener('storage', refreshNotifications)
-    window.addEventListener('medifile-notifications-updated', refreshNotifications)
+    let active = true
+    async function refreshNotifications() {
+      const rows = await listNotifications()
+      if (active) {
+        setNotifications(rows)
+        setNotificationError('')
+      }
+    }
+    void refreshNotifications().catch((cause) => setNotificationError(cause instanceof Error ? cause.message : 'Could not load hospital notifications.'))
+    const channel = supabase.channel(`hospital-notifications-${userId}`)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'notifications',
+        filter: `recipient_profile_id=eq.${userId}`,
+      }, () => {
+        void refreshNotifications().catch((cause) => setNotificationError(cause instanceof Error ? cause.message : 'Could not refresh hospital notifications.'))
+      })
+      .subscribe()
     return () => {
-      window.removeEventListener('storage', refreshNotifications)
-      window.removeEventListener('medifile-notifications-updated', refreshNotifications)
+      active = false
+      void supabase.removeChannel(channel)
     }
-  }, [setNotifications])
+  }, [userId])
+
+  async function openNotification(item: (typeof notifications)[number]) {
+    setSelectedNotification(item)
+    if (item.read_at) return
+    try {
+      await markNotificationRead(item.id)
+      const readAt = new Date().toISOString()
+      setNotifications((current) => current.map((row) => row.id === item.id ? { ...row, read_at: readAt } : row))
+      setSelectedNotification({ ...item, read_at: readAt })
+      setNotificationError('')
+    } catch (cause) {
+      setNotificationError(cause instanceof Error ? cause.message : 'Could not mark notification as read.')
+    }
+  }
 
   return (
     <div className="min-h-screen bg-[#FAFAFB] text-ink">
@@ -237,25 +260,23 @@ export function HospitalLayout({ children }: { children: ReactNode }) {
           <div className="flex items-center gap-3"><button type="button" onClick={() => setMenuOpen(true)} className="grid h-10 w-10 place-items-center rounded-lg border border-line md:hidden"><Menu size={19} /></button><p className="hidden text-sm font-bold text-ink/55 sm:block">{navigation.find((item) => item.path === location.pathname)?.label ?? 'Hospital Portal'}</p></div>
           <div className="flex items-center gap-2">
             {hospitalMemberships.length > 1 && <select value={activeHospitalId ?? ''} onChange={(event) => setActiveHospitalId(event.target.value)} className="hidden h-10 max-w-44 rounded-lg border border-line px-3 text-sm sm:block">{hospitalMemberships.map((item) => <option key={item.hospitalId} value={item.hospitalId}>{item.hospitalName}</option>)}</select>}
-            <button type="button" onClick={() => setNotificationsOpen(true)} className="relative grid h-10 w-10 place-items-center rounded-lg border border-line" aria-label="Hospital notifications"><Bell size={18} />{notifications.some((item) => item.unread) && <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-error" />}</button>
-            <button type="button" onClick={() => void signOut()} className="h-10 rounded-lg bg-accent-dark px-3 text-xs font-bold text-white">Sign out</button>
+            <button type="button" onClick={() => setNotificationsOpen(true)} className="relative grid h-10 w-10 place-items-center rounded-lg border border-line" aria-label="Hospital notifications"><Bell size={18} />{notifications.some((item) => !item.read_at) && <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-error" />}</button>
+            <button type="button" onClick={() => { setSignOutError(''); void signOut().catch((cause) => setSignOutError(cause instanceof Error ? cause.message : 'Could not sign out.')) }} className="h-10 rounded-lg bg-accent-dark px-3 text-xs font-bold text-white">Sign out</button>
           </div>
         </header>
-        <main className="p-5 lg:p-8">{children}{notificationsOpen && <Modal title="Hospital notifications" onClose={() => setNotificationsOpen(false)}>{notifications.length === 0 ? <p className="text-sm text-ink/55">No notifications yet.</p> : <div className="grid gap-3">{notifications.map((item) => <button type="button" key={item.id} onClick={() => { setSelectedNotification(item); setNotifications(notifications.map((row) => row.id === item.id ? { ...row, unread: false } : row)) }} className="flex w-full items-start gap-3 rounded-lg border border-line p-3 text-left hover:bg-surface"><Bell size={16} className="mt-1 shrink-0 text-accent-dark" /><span className="flex-1"><span className="block text-sm font-bold">{item.title}</span><span className="mt-1 block text-sm text-ink/55">{item.detail}</span></span><span className="text-xs text-ink/45">{item.time}</span></button>)}</div>}</Modal>}{selectedNotification && <Modal title={selectedNotification.title} onClose={() => setSelectedNotification(null)}><p className="text-sm leading-6 text-ink/65">{selectedNotification.detail}</p><p className="mt-4 text-xs text-ink/45">{selectedNotification.time}</p><button type="button" onClick={() => setSelectedNotification(null)} className="mt-5 h-10 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">Close</button></Modal>}</main>
+        <main className="p-5 lg:p-8">{signOutError && <p role="alert" className="mb-4 rounded-lg bg-error/5 p-3 text-sm text-error">{signOutError}</p>}{children}{notificationsOpen && <Modal title="Hospital notifications" onClose={() => setNotificationsOpen(false)}>{notificationError && <p role="alert" className="mb-3 text-sm text-error">{notificationError}</p>}{notifications.length === 0 ? <p className="text-sm text-ink/55">No notifications yet.</p> : <div className="grid gap-3">{notifications.map((item) => <button type="button" key={item.id} onClick={() => void openNotification(item)} className="flex w-full items-start gap-3 rounded-lg border border-line p-3 text-left hover:bg-surface"><Bell size={16} className="mt-1 shrink-0 text-accent-dark" /><span className="flex-1"><span className="block text-sm font-bold">{item.title}</span><span className="mt-1 block text-sm text-ink/55">{item.body}</span></span><span className="text-xs text-ink/45">{new Date(item.created_at).toLocaleString()}</span></button>)}</div>}</Modal>}{selectedNotification && <Modal title={selectedNotification.title} onClose={() => setSelectedNotification(null)}><p className="text-sm leading-6 text-ink/65">{selectedNotification.body}</p><p className="mt-4 text-xs text-ink/45">{new Date(selectedNotification.created_at).toLocaleString()}</p>{notificationError && <p role="alert" className="mt-3 text-sm text-error">{notificationError}</p>}<button type="button" onClick={() => setSelectedNotification(null)} className="mt-5 h-10 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">Close</button></Modal>}</main>
       </div>
     </div>
   )
 }
 
 export function HospitalDashboardPage() {
-  const { activeHospitalId, hospitalMemberships } = useAuth()
+  const { activeHospitalId, hospitalMemberships, userId } = useAuth()
   const membership = hospitalMemberships.find((item) => item.hospitalId === activeHospitalId) ?? hospitalMemberships[0]
   const [patients, setPatients] = useState<HospitalPatient[]>([])
   const [appointments, setAppointments] = useState<HospitalAppointment[]>([])
   const [staff, setStaff] = useState<HospitalStaffMember[]>([])
   const [departments, setDepartments] = useState<HospitalDepartment[]>([])
-  const [overrides, setOverrides] = useStoredState<Record<string, number> | null>('medifile-hospital-dashboard-overrides', null)
-  const [editStatsOpen, setEditStatsOpen] = useState(false)
   const [departmentToEdit, setDepartmentToEdit] = useState<HospitalDepartment | null>(null)
   const [departmentError, setDepartmentError] = useState('')
   const [dischargePrompt, setDischargePrompt] = useState<HospitalPatient | null>(null)
@@ -337,16 +358,9 @@ export function HospitalDashboardPage() {
     { key: 'availableDoctors', value: staff.filter((item) => item.role === 'doctor' && item.active).length, label: 'Available doctors' },
     { key: 'availableBeds', value: departments.reduce((total, item) => total + Math.max(0, item.beds - item.occupied), 0), label: 'Available beds' },
   ]
-  const stats = calculatedStats.map((item) => ({ ...item, value: overrides?.[item.key] ?? item.value }))
+  const stats = calculatedStats
   const upcomingAppointments = appointments.filter((item) => item.date >= localDate(0)
     && item.status !== 'Cancelled' && item.status !== 'Rejected' && item.hospitalName === hospitalName).slice(0, 5)
-
-  function saveStats(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const data = new FormData(event.currentTarget)
-    setOverrides(Object.fromEntries(calculatedStats.map((item) => [item.key, Number(data.get(item.key))])))
-    setEditStatsOpen(false)
-  }
 
   async function saveDepartment(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -365,8 +379,6 @@ export function HospitalDashboardPage() {
       setDepartmentError(cause instanceof Error ? cause.message : 'Could not save department bed capacity.')
       return
     }
-    setOverrides(null)
-    clearDashboardOverrides()
     setDepartmentError('')
     setDepartmentToEdit(null)
   }
@@ -374,6 +386,10 @@ export function HospitalDashboardPage() {
   async function confirmScheduledDischarge() {
     const admissionId = dischargePrompt?.admissionId
     if (!dischargePrompt || !admissionId) return
+    if (!userId) {
+      setDashboardError('Your hospital account is not available. Please sign in again.')
+      return
+    }
     const patient = dischargePrompt
     try {
       await setHospitalAdmissionStatus({ admissionId, status: 'Discharged', room: 'Discharged' })
@@ -381,13 +397,22 @@ export function HospitalDashboardPage() {
         ? { ...item, status: 'Discharged', room: 'Discharged', updated: 'Just now', visitDay: 'Today' }
         : item))
       if (activeHospitalId) setDepartments(await listHospitalDepartments(activeHospitalId))
-      setOverrides(null)
-      clearDashboardOverrides()
       setDischargePrompt(null)
-      addLocalNotification('medifile-hospital-notifications', 'Scheduled discharge confirmed', `${patient.name} was marked as discharged today.`)
       setDashboardError('')
     } catch (cause) {
       setDashboardError(cause instanceof Error ? cause.message : 'Could not save the patient discharge.')
+      return
+    }
+    try {
+      await createNotification({
+        recipientProfileId: userId,
+        type: 'hospital_discharge',
+        title: 'Scheduled discharge confirmed',
+        body: `${patient.name} was marked as discharged today.`,
+        link: '/hospital/patients',
+      })
+    } catch (cause) {
+      setDashboardError(`Discharge was saved, but its notification could not be saved: ${cause instanceof Error ? cause.message : 'Unknown error'}`)
     }
   }
 
@@ -397,11 +422,11 @@ export function HospitalDashboardPage() {
 
   return (
     <>
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h1 className="text-2xl font-extrabold">Hospital dashboard</h1><p className="mt-1 text-sm text-ink/55">{hospitalName} <span className="ml-2 rounded-full bg-success/10 px-2 py-1 text-xs font-bold text-success">Verified</span></p></div><Link to="/hospital/appointments" className="h-10 rounded-xl bg-accent-dark px-4 py-2.5 text-sm font-bold text-white">Add appointment</Link></div>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h1 className="text-2xl font-extrabold">Hospital dashboard</h1><p className="mt-1 text-sm text-ink/55">{hospitalName}{membership?.hospitalStatus === 'verified' && <span className="ml-2 rounded-full bg-success/10 px-2 py-1 text-xs font-bold text-success">Verified</span>}</p></div><Link to="/hospital/appointments" className="h-10 rounded-xl bg-accent-dark px-4 py-2.5 text-sm font-bold text-white">Add appointment</Link></div>
       {dashboardError && <p role="alert" className="mt-4 rounded-lg bg-error/5 p-3 text-sm text-error">{dashboardError}</p>}
       <section className="mt-7 rounded-2xl border border-line bg-white p-5 sm:p-6">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">{stats.map(({ key, value, label }) => <div key={key} className="rounded-xl border border-line bg-[#FCFCFD] p-4"><p className="text-2xl font-extrabold">{value}</p><p className="mt-2 text-xs font-bold leading-5 text-ink/55">{label}</p></div>)}</div>
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4"><p className="text-xs text-ink/50">{overrides ? 'Showing manual dashboard values.' : 'Counts update from patient, appointment, staff, and bed records.'}</p><div className="flex gap-2"><button type="button" onClick={() => { setOverrides(null); clearDashboardOverrides() }} className="h-10 rounded-lg border border-line px-4 text-sm font-bold">Use automatic counts</button><button type="button" onClick={() => setEditStatsOpen(true)} className="inline-flex h-10 items-center gap-2 rounded-lg bg-accent-dark px-4 text-sm font-bold text-white"><Pencil size={15} /> Edit counts</button></div></div>
+        <p className="mt-5 border-t border-line pt-4 text-xs text-ink/50">Counts update from patient, appointment, staff, and bed records.</p>
       </section>
       <section className="mt-5 grid gap-5 lg:grid-cols-2">
         <div className="rounded-xl border border-line bg-white p-5">
@@ -420,7 +445,6 @@ export function HospitalDashboardPage() {
         <div className="rounded-xl border border-line bg-white p-5"><div className="flex items-center justify-between"><h2 className="font-extrabold">Recent patient entries</h2><Link to="/hospital/patients" className="text-xs font-bold text-accent-dark">Patient directory</Link></div><div className="mt-4 space-y-3">{patients.filter((item) => item.visitDay === 'Today').slice(0, 5).map((patient) => <div key={patient.id} className="flex items-start gap-3 border-t border-line pt-3 first:border-0"><span className="mt-1 h-2 w-2 rounded-full bg-accent" /><div className="flex-1"><p className="text-sm font-bold">{patient.status === 'Discharged' ? 'Patient discharged' : patient.status === 'Admitted' ? 'New admission' : 'Patient entry'} · {patient.name}</p><p className="mt-1 text-xs text-ink/45">{patient.room} · {patient.updated}</p></div></div>)}{patients.every((item) => item.visitDay !== 'Today') && <p className="text-sm text-ink/55">No patient entries today.</p>}</div></div>
       </section>
       <section className="mt-5 rounded-xl border border-line bg-white p-5"><div className="flex items-center justify-between"><h2 className="font-extrabold">Upcoming appointments</h2><Link to="/hospital/appointments" className="text-xs font-bold text-accent-dark">View all</Link></div>{upcomingAppointments.length === 0 ? <div className="mt-4"><EmptyState title="No upcoming appointments" detail="New appointment requests will appear here." /></div> : <div className="mt-5 overflow-x-auto"><table className="w-full min-w-[720px] text-left text-sm"><thead><tr className="border-b border-line text-xs text-ink/45"><th className="py-3">Patient</th><th>Department</th><th>Doctor</th><th>Date & time</th><th>Accepted by</th><th>Status</th></tr></thead><tbody>{upcomingAppointments.map((item) => <tr key={item.id} className="border-b border-line last:border-0"><td className="py-3 font-bold">{item.patient}</td><td>{item.department}</td><td>{item.doctor}</td><td>{appointmentDateLabel(item.date)}<br /><span className="text-xs text-ink/45">{formatAppointmentTime(item.time)}</span></td><td>{item.acceptedBy ?? '—'}</td><td><span className={`rounded-full px-2 py-1 text-xs font-bold ${item.status === 'Accepted' ? 'bg-success/10 text-success' : item.status === 'Cancelled' || item.status === 'Rejected' ? 'bg-error/10 text-error' : 'bg-warning/10 text-warning'}`}>{item.status === 'Sent' ? 'Sent to doctor' : item.status}</span></td></tr>)}</tbody></table></div>}</section>
-      {editStatsOpen && <Modal title="Edit dashboard counts" onClose={() => setEditStatsOpen(false)}><form onSubmit={saveStats} className="grid gap-4 sm:grid-cols-2">{calculatedStats.map((item) => <label key={item.key} className="text-sm font-bold">{item.label}<input required min="0" step="1" type="number" name={item.key} defaultValue={overrides?.[item.key] ?? item.value} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label>)}<p className="rounded-lg bg-surface p-3 text-xs leading-5 text-ink/55 sm:col-span-2">Manual values remain until you choose “Use automatic counts”. New records automatically update the calculated counts.</p><button type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white sm:col-span-2">Save dashboard counts</button></form></Modal>}
       {departmentToEdit && <Modal title={`Edit ${departmentToEdit.name} beds`} onClose={() => setDepartmentToEdit(null)}><form onSubmit={saveDepartment} className="grid gap-4"><label className="text-sm font-bold">Total beds<input required min="0" step="1" type="number" name="beds" defaultValue={departmentToEdit.beds} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Occupied beds<input required min="0" step="1" type="number" name="occupied" defaultValue={departmentToEdit.occupied} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label>{departmentError && <p role="alert" className="text-sm text-error">{departmentError}</p>}<button type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white">Save bed status</button></form></Modal>}
       {dischargePrompt && <Modal title="Patient discharge is due today" onClose={dismissScheduledDischarge}><p className="text-sm leading-6 text-ink/65">The expected discharge date for <b>{dischargePrompt.name}</b> is today. Has this patient been discharged?</p><div className="mt-5 flex justify-end gap-3"><button type="button" onClick={dismissScheduledDischarge} className="h-10 rounded-xl border border-line px-4 text-sm font-bold">No, keep admitted</button><button type="button" onClick={confirmScheduledDischarge} className="h-10 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">Yes, mark discharged</button></div></Modal>}
     </>
@@ -431,7 +455,7 @@ export function HospitalPatientsPage() {
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('All')
   const [patients, setPatients] = useState<HospitalPatient[]>([])
-  const [records, setRecords] = useState<LocalMedicalRecord[]>([])
+  const [records, setRecords] = useState<MedicalRecord[]>([])
   const [patientClinicalSummary, setPatientClinicalSummary] = useState<ClinicalSummary | null>(null)
   const [departments, setDepartments] = useState<HospitalDepartment[]>([])
   const { activeHospitalId, hospitalMemberships } = useAuth()
@@ -442,6 +466,7 @@ export function HospitalPatientsPage() {
   const [selected, setSelected] = useState<HospitalPatient | null>(null)
   const [recordFor, setRecordFor] = useState<HospitalPatient | null>(null)
   const [recordOpen, setRecordOpen] = useState(false)
+  const [recordSaving, setRecordSaving] = useState(false)
   const [recordLoading, setRecordLoading] = useState(false)
   const [addPatientOpen, setAddPatientOpen] = useState(false)
   const [newPatientError, setNewPatientError] = useState('')
@@ -558,8 +583,10 @@ export function HospitalPatientsPage() {
     event.preventDefault()
     if (!recordFor?.patientProfileId || !activeHospitalId) return
     const data = new FormData(event.currentTarget)
+    setRecordSaving(true)
     try {
       const category = String(data.get('category'))
+      const attachment = data.get('attachment')
       await uploadHospitalRecord({
         hospitalId: activeHospitalId,
         patientId: recordFor.patientProfileId,
@@ -567,6 +594,7 @@ export function HospitalPatientsPage() {
         title: String(data.get('title')).trim(),
         category: category === 'Lab Results' ? 'blood_test' : category === 'Prescription' ? 'prescription' : category === 'Discharge Summary' ? 'discharge_summary' : 'other',
         date: String(data.get('date')),
+        file: attachment instanceof File && attachment.size > 0 ? attachment : undefined,
       })
       const patientRecords = await listMedicalRecords()
       setRecords(patientRecords.filter((record) => record.owner_profile_id === recordFor.patientProfileId && record.family_member_id === (recordFor.familyMemberId ?? null)).map((record) => ({
@@ -580,10 +608,12 @@ export function HospitalPatientsPage() {
       setRecordError('')
     } catch (cause) {
       setRecordError(cause instanceof Error ? cause.message : 'Could not save this patient record.')
+      setRecordSaving(false)
       return
     }
     setRecordOpen(false)
     setRecordFor(null)
+    setRecordSaving(false)
   }
 
   async function addPatient(event: React.FormEvent<HTMLFormElement>) {
@@ -607,7 +637,6 @@ export function HospitalPatientsPage() {
       })
       setDepartments(await listHospitalDepartments(activeHospitalId))
       await refreshPatients()
-      clearDashboardOverrides()
       setNewPatientError('')
       setAddPatientOpen(false)
     } catch (cause) {
@@ -622,7 +651,6 @@ export function HospitalPatientsPage() {
       await setHospitalAdmissionStatus({ admissionId, status: 'Discharged', room: 'Discharged' })
       if (activeHospitalId) setDepartments(await listHospitalDepartments(activeHospitalId))
       await refreshPatients()
-      clearDashboardOverrides()
       setDischarging(null)
     } catch (cause) {
       setNewPatientError(cause instanceof Error ? cause.message : 'Patient was discharged, but the notification could not be saved.')
@@ -683,7 +711,7 @@ export function HospitalPatientsPage() {
         {records.length === 0 && !recordLoading && <EmptyState title={selected.status === 'Shared' ? 'No records available' : selected.status === 'Access ended' ? 'Access ended' : 'Patient approval required'} detail={selected.status === 'Shared' ? 'No shared records are currently available.' : selected.status === 'Access ended' ? 'The patient’s access has ended or been revoked.' : 'The patient must approve the request before records can be viewed.'} />}
         {selected.status === 'Admitted' && selected.admissionId && <button type="button" onClick={() => { setSelected(null); setDischarging(selected) }} className="mt-5 h-10 rounded-xl border border-error px-4 text-sm font-bold text-error">Discharge patient</button>}
       </Modal>}
-      {recordOpen && recordFor && <Modal title={`Add record for ${recordFor.name}`} onClose={() => { setRecordOpen(false); setRecordFor(null) }}><form onSubmit={addRecord} className="grid gap-4"><label className="text-sm font-bold">Record title<input required name="title" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Category<select name="category" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm"><option>Consultation</option><option>Lab Results</option><option>Prescription</option><option>Discharge Summary</option><option>Other</option></select></label><label className="text-sm font-bold">Record date<input required type="date" name="date" defaultValue={localDate(0)} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label>{recordError && <p role="alert" className="text-sm text-error">{recordError}</p>}<p className="rounded-lg bg-surface p-3 text-xs leading-5 text-ink/55">A record is added to the patient portal only when the matching patient has granted this hospital access.</p><button type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white">Save record</button></form></Modal>}
+      {recordOpen && recordFor && <Modal title={`Add record for ${recordFor.name}`} onClose={() => { setRecordOpen(false); setRecordFor(null) }}><form onSubmit={addRecord} className="grid gap-4"><label className="text-sm font-bold">Record title<input required name="title" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Category<select name="category" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm"><option>Consultation</option><option>Lab Results</option><option>Prescription</option><option>Discharge Summary</option><option>Other</option></select></label><label className="text-sm font-bold">Record date<input required type="date" name="date" defaultValue={localDate(0)} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Attach report, prescription, photo, or PDF<input type="file" name="attachment" accept="image/jpeg,image/png,image/webp,application/pdf" className="mt-2 block w-full text-sm" /></label>{recordError && <p role="alert" className="text-sm text-error">{recordError}</p>}<p className="rounded-lg bg-surface p-3 text-xs leading-5 text-ink/55">A record is added to the patient portal only when the matching patient has granted this hospital access. Attachments are stored in private medical-record storage.</p><button disabled={recordSaving} type="submit" className="h-11 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white disabled:opacity-60">{recordSaving ? 'Saving…' : 'Save record'}</button></form></Modal>}
       {addPatientOpen && <Modal title="Add patient admission" onClose={() => setAddPatientOpen(false)}><form onSubmit={addPatient} className="grid gap-4"><label className="text-sm font-bold">Patient full name<input required name="name" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Department<select required name="department" defaultValue="" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm"><option value="" disabled>Select a department</option>{departments.map((department) => <option key={department.id}>{department.name}</option>)}</select></label><label className="text-sm font-bold">Ward / room<input name="room" placeholder="Ward 4 / Room 12" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">Expected discharge date (optional)<input type="date" name="expectedDischargeDate" min={localDate(0)} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /><span className="mt-1 block text-xs font-normal text-ink/50">If set to today, the dashboard will ask you to confirm discharge.</span></label>{newPatientError && <p role="alert" className="text-sm text-error">{newPatientError}</p>}<button disabled={departments.length === 0} type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white disabled:opacity-50">Confirm admission</button>{departments.length === 0 && <p className="text-xs text-ink/55">A department must be created before admitting a patient.</p>}</form></Modal>}
       {discharging && <Modal title="Confirm patient discharge" onClose={() => setDischarging(null)}><p className="text-sm leading-6 text-ink/65">Mark <b>{discharging.name}</b> as discharged today? The hospital dashboard and department bed availability will update.</p><div className="mt-5 flex justify-end gap-3"><button type="button" onClick={() => setDischarging(null)} className="h-10 rounded-xl border border-line px-4 text-sm font-bold">No, keep admitted</button><button type="button" onClick={confirmDischarge} className="h-10 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white">Yes, discharge</button></div></Modal>}
       {manualCodeOpen && <Modal title="Enter patient share code" onClose={() => setManualCodeOpen(false)}><form onSubmit={submitPatientCode} className="grid gap-4"><label className="text-sm font-bold">Temporary patient code or share link<input required name="code" autoComplete="off" placeholder="Paste the code or link from the patient" className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><p className="text-xs leading-5 text-ink/55">This sends an access request. You can view records only after the patient approves it.</p><button type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white">Continue</button></form></Modal>}
@@ -853,7 +881,6 @@ export function HospitalAppointmentsPage() {
         notes: String(data.get('notes')).trim(),
       })
       await refreshAppointments()
-      clearDashboardOverrides()
       setActionError('')
       setOpen(false)
       setPatientName('')
@@ -869,7 +896,6 @@ export function HospitalAppointmentsPage() {
     try {
       await updateHospitalAppointment(id, { status })
       await refreshAppointments()
-      clearDashboardOverrides()
       setActionError('')
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : 'Could not update the appointment.')
@@ -897,7 +923,6 @@ export function HospitalAppointmentsPage() {
         status: 'Sent',
       })
       await refreshAppointments()
-      clearDashboardOverrides()
       setActionError('')
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : 'Could not send this appointment to the doctor.')
@@ -915,7 +940,6 @@ export function HospitalAppointmentsPage() {
     try {
       await Promise.all(pending.map((item) => updateHospitalAppointment(item.id, { status: 'Sent' })))
       await refreshAppointments()
-      clearDashboardOverrides()
       setActionError('')
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : 'Could not send pending appointments.')
@@ -1096,7 +1120,6 @@ export function HospitalStaffPage() {
         setLinkError(cause instanceof Error ? cause.message : 'Could not remove this staff member.')
       }
     }
-    clearDashboardOverrides()
   }
 
   async function linkDoctor(code = doctorCode) {
@@ -1185,7 +1208,6 @@ export function HospitalStaffPage() {
       setDepartmentError(cause instanceof Error ? cause.message : 'Could not update department bed capacity.')
       return
     }
-    clearDashboardOverrides()
     setDepartmentError('')
     setSelectedDepartment(null)
   }
