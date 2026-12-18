@@ -29,6 +29,17 @@ function makeProfileQuery(profile: { id: string; role: string }) {
   return query
 }
 
+function makeDoctorProfileQuery(profile: { profile_id: string } | null) {
+  const query = {
+    select: vi.fn(),
+    eq: vi.fn(),
+    maybeSingle: vi.fn().mockResolvedValue({ data: profile, error: null }),
+  }
+  query.select.mockReturnValue(query)
+  query.eq.mockReturnValue(query)
+  return query
+}
+
 function makeMembershipQuery(result: { data: null; error: Error }) {
   const promise = Promise.resolve(result)
   const query = {
@@ -109,7 +120,12 @@ describe('AuthProvider', () => {
   it('defers database work from auth callbacks and keeps non-hospital users in the patient role', async () => {
     const profileQuery = makeProfileQuery({ id: 'patient-id', role: 'patient' })
     const membershipQuery = makeSuccessfulMembershipQuery([])
-    from.mockImplementation((table: string) => table === 'profiles' ? profileQuery : membershipQuery)
+    const doctorProfileQuery = makeDoctorProfileQuery(null)
+    from.mockImplementation((table: string) => {
+      if (table === 'profiles') return profileQuery
+      if (table === 'hospital_staff') return membershipQuery
+      return doctorProfileQuery
+    })
     render(<AuthProvider><AuthState /></AuthProvider>)
     await waitFor(() => expect(readAuthState().loading).toBe(false))
     from.mockClear()
@@ -124,9 +140,35 @@ describe('AuthProvider', () => {
       role: 'patient',
       authError: '',
     }))
-    expect(from).toHaveBeenCalledTimes(2)
+    expect(from).toHaveBeenCalledTimes(3)
     expect(from).toHaveBeenCalledWith('profiles')
     expect(from).toHaveBeenCalledWith('hospital_staff')
+    expect(from).toHaveBeenCalledWith('doctor_profiles')
+  })
+
+  it('restores a pending doctor role from the owner doctor profile after refresh', async () => {
+    const profileQuery = makeProfileQuery({ id: 'doctor-id', role: 'patient' })
+    const membershipQuery = makeSuccessfulMembershipQuery([])
+    const doctorProfileQuery = makeDoctorProfileQuery({ profile_id: 'doctor-id' })
+    from.mockImplementation((table: string) => {
+      if (table === 'profiles') return profileQuery
+      if (table === 'hospital_staff') return membershipQuery
+      if (table === 'doctor_profiles') return doctorProfileQuery
+      throw new Error(`Unexpected table: ${table}`)
+    })
+    auth.getSession.mockResolvedValue({
+      data: { session: { user: { id: 'doctor-id' } } },
+      error: null,
+    })
+
+    render(<AuthProvider><AuthState /></AuthProvider>)
+
+    await waitFor(() => expect(readAuthState()).toMatchObject({
+      loading: false,
+      userId: 'doctor-id',
+      role: 'doctor',
+      authError: '',
+    }))
   })
 
   it('preserves a password-recovery event for the recovery page', async () => {

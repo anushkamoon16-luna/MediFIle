@@ -128,6 +128,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (version !== loadVersion.current) return
         if (memberships.some((membership) => membership.staffRole !== 'doctor')) {
           resolvedRole = 'hospital_staff'
+        } else {
+          const { data: doctorProfile, error: doctorProfileError } = await supabase
+            .from('doctor_profiles')
+            .select('profile_id')
+            .eq('profile_id', session.user.id)
+            .maybeSingle()
+          if (doctorProfileError) throw doctorProfileError
+          if (version !== loadVersion.current) return
+          if (doctorProfile) resolvedRole = 'doctor'
         }
       } else if (profile.role === 'hospital_staff' || profile.role === 'doctor') {
         void loadHospitalMemberships(session.user.id, version)
