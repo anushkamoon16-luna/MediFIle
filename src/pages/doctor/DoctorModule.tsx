@@ -8,7 +8,7 @@ import { useAuth } from '@/contexts/AuthContext'
 import { supabase } from '@/lib/supabase'
 import { formatAppointmentDate, formatAppointmentTime, localDate, type Appointment } from '@/lib/appointments'
 import { getDoctorProfile, registerDoctorProfile, saveDoctorProfile } from '@/services/profileService'
-import { createShareToken, revokeShareToken } from '@/services/sharingService'
+import { createShareToken, resolveShare, revokeShareToken } from '@/services/sharingService'
 import { createDoctorRecord, getDoctorPatientSummary, listDoctorPatients, listMedicalRecords } from '@/services/patientDataService'
 import type { ClinicalSummary } from '@/services/patientDataService'
 import { getDoctorAppointmentPatientSummary, listDoctorAppointmentNotifications, listDoctorAppointments, markDoctorNotificationRead, rescheduleDoctorAppointment, respondToHospitalAppointment } from '@/services/appointmentService'
@@ -217,6 +217,9 @@ export function DoctorDashboardPage() {
   const [patientRecords, setPatientRecords] = useState<Array<{ date: string; title: string; description: string | null }>>([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState('')
+  const [patientCode, setPatientCode] = useState('')
+  const [patientCodeBusy, setPatientCodeBusy] = useState(false)
+  const [patientCodeError, setPatientCodeError] = useState('')
   const [statusError, setStatusError] = useState('')
   const { hospitalMemberships, membershipError, userId, refresh } = useAuth()
   const [loading, setLoading] = useState(true)
@@ -324,12 +327,50 @@ export function DoctorDashboardPage() {
     }
   }
 
+  async function lookupPatientByCode(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setPatientCodeBusy(true)
+    setPatientCodeError('')
+    try {
+      const code = patientCode.trim()
+      const share = await resolveShare(code, 'patient')
+      if (share.type !== 'patient') throw new Error('Enter a valid patient code or MediFile link.')
+
+      const latestAppointments = await listDoctorAppointments()
+      setAppointments(latestAppointments)
+      const appointment = latestAppointments.find((item) =>
+        item.patientProfileId === share.profileId
+        && item.familyMemberId === share.familyMemberId
+        && (item.status === 'Accepted' || item.status === 'Completed'))
+      if (!appointment) {
+        throw new Error('No accepted or completed appointment for this patient is assigned to you. A patient code does not grant record access.')
+      }
+
+      setPatientCode('')
+      await openPatientHistory(appointment)
+    } catch (cause) {
+      setPatientCodeError(cause instanceof Error ? cause.message : 'Could not find an accepted appointment for this patient.')
+    } finally {
+      setPatientCodeBusy(false)
+    }
+  }
+
   return <>
     <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"><div><h1 className="text-2xl font-extrabold">Doctor dashboard</h1><p className="mt-1 text-sm text-ink/55">Appointments sent by linked hospitals.</p></div><label className="text-xs font-bold text-ink/55">Hospital<select value={hospitalFilter} onChange={(event) => setHospitalFilter(event.target.value)} className="mt-2 block h-11 rounded-xl border border-line bg-white px-3 text-sm text-ink"><option>All linked hospitals</option>{linkedHospitalNames.map((name) => <option key={name}>{name}</option>)}</select></label></div>
     <section className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">{stats.map(([value, label]) => <div key={label} className="rounded-xl border border-line bg-white p-4"><p className="text-2xl font-extrabold">{value}</p><p className="mt-2 text-xs font-bold text-ink/55">{label}</p></div>)}</section>
     {membershipError && <p role="alert" className="mt-4 rounded-lg bg-error/5 p-3 text-sm text-error">Could not load linked hospital details: {membershipError} <button type="button" onClick={() => void refresh()} className="ml-2 font-bold underline">Retry</button></p>}
     {statusError && <p role="alert" className="mt-4 rounded-lg bg-error/5 p-3 text-sm text-error">{statusError}</p>}
     {loading && <p role="status" className="mt-4 text-sm text-ink/55">Loading appointments...</p>}
+    <section className="mt-5 rounded-xl border border-line bg-white p-5">
+      <h2 className="font-extrabold">Find an appointment patient</h2>
+      <p className="mt-1 text-sm text-ink/55">Enter a patient’s temporary MediFile code or link to open history for an appointment you accepted.</p>
+      <form onSubmit={(event) => void lookupPatientByCode(event)} className="mt-4 flex flex-col gap-3 sm:flex-row">
+        <label className="sr-only" htmlFor="doctor-patient-code">Patient code or link</label>
+        <input id="doctor-patient-code" required value={patientCode} onChange={(event) => setPatientCode(event.target.value)} placeholder="Paste patient code or MediFile link" className="h-11 min-w-0 flex-1 rounded-xl border border-line px-3 text-sm" />
+        <button type="submit" disabled={patientCodeBusy} className="h-11 rounded-xl bg-accent-dark px-4 text-sm font-bold text-white disabled:opacity-60">{patientCodeBusy ? 'Checking...' : 'Find patient'}</button>
+      </form>
+      {patientCodeError && <p role="alert" className="mt-3 text-sm text-error">{patientCodeError}</p>}
+    </section>
     <section className="mt-5 rounded-xl border border-line bg-white p-5"><h2 className="font-extrabold">Upcoming appointments</h2>{upcomingAppointments.length === 0 ? <div className="mt-4 rounded-xl border border-dashed border-line px-5 py-10 text-center"><p className="font-extrabold">No appointments sent to this doctor</p><p className="mt-2 text-sm text-ink/55">Appointments appear here after the hospital reviews and sends them.</p></div> : <div className="mt-5 grid gap-3">{upcomingAppointments.map((item) => <article key={item.id} className="grid gap-3 rounded-xl border border-line p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-center"><div><p className="text-sm font-extrabold">{item.patient}</p><p className="mt-1 text-xs text-ink/45">{item.concern}</p>    <p className="mt-1 text-xs font-bold text-accent-dark">{item.hospitalName || 'Hospital details unavailable'}</p></div><div><p className="text-sm font-bold">{formatAppointmentDate(item.date)} · {formatAppointmentTime(item.time)}</p><p className="mt-1 text-xs text-ink/45">{item.department}</p></div><div className="flex flex-wrap gap-2">{item.status === 'Sent' || item.status === 'Pending' ? <><button type="button" onClick={() => updateStatus(item.id, 'Accepted')} className="h-9 rounded-lg bg-accent-dark px-3 text-xs font-bold text-white">Accept</button><button type="button" onClick={() => updateStatus(item.id, 'Rejected')} className="h-9 rounded-lg border border-line px-3 text-xs font-bold">Reject</button></> : item.status === 'Accepted' ? <><button type="button" onClick={() => updateStatus(item.id, 'Completed')} className="h-9 rounded-lg bg-accent-dark px-3 text-xs font-bold text-white">Mark complete</button><button type="button" onClick={() => setRescheduling(item)} className="h-9 rounded-lg border border-line px-3 text-xs font-bold">Reschedule</button></> : <span className={`rounded-full px-3 py-2 text-xs font-bold ${item.status === 'Completed' ? 'bg-success/10 text-success' : 'bg-error/10 text-error'}`}>{item.status}</span>}{(item.status === 'Accepted' || item.status === 'Completed') && item.patientProfileId && <button type="button" onClick={() => void openPatientHistory(item)} className="h-9 rounded-lg border border-line px-3 text-xs font-bold">Patient history</button>}</div></article>)}</div>}</section>
     {rescheduling && <Modal title={`Reschedule ${rescheduling.patient}`} onClose={() => setRescheduling(null)}><form onSubmit={reschedule} className="grid gap-4 sm:grid-cols-2"><label className="text-sm font-bold">New date<input required min={localDate(0)} type="date" name="date" defaultValue={rescheduling.date} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><label className="text-sm font-bold">New time<input required type="time" name="time" defaultValue={rescheduling.time} className="mt-2 h-11 w-full rounded-xl border border-line px-3 text-sm" /></label><p className="rounded-lg bg-surface p-3 text-xs leading-5 text-ink/55 sm:col-span-2">The updated time is visible in the hospital appointment list.</p><button type="submit" className="h-11 rounded-xl bg-accent-dark text-sm font-bold text-white sm:col-span-2">Save new time</button></form></Modal>}
     {historyAppointment && <Modal title={`Shared health history · ${historyAppointment.patient}`} onClose={() => setHistoryAppointment(null)}>{historyLoading ? <p role="status" className="text-sm text-ink/55">Checking hospital consent and loading health history...</p> : historyError ? <p role="alert" className="text-sm text-error">{historyError}</p> : patientSummary && <div className="grid gap-3 text-sm"><p className="text-xs text-ink/50">Available only while this patient’s hospital access consent is active.</p><section className="rounded-lg border border-line p-3"><h3 className="font-extrabold">Medical history</h3><div className="mt-2 grid gap-2 text-ink/65">{patientSummary.history.length ? patientSummary.history.map((item, index) => <p key={`${item.title}-${index}`}>{item.title}{item.details ? `: ${item.details}` : ''}</p>) : <p>No history recorded.</p>}</div></section><section className="rounded-lg border border-line p-3"><h3 className="font-extrabold">Symptoms</h3><p className="mt-2 text-ink/65">{patientSummary.symptoms.map((item) => `${item.symptom}${item.severity ? ` (${item.severity})` : ''}`).join('; ') || 'No symptoms recorded.'}</p></section><section className="rounded-lg border border-line p-3"><h3 className="font-extrabold">Allergies</h3><p className="mt-2 text-ink/65">{[...patientSummary.allergies.map((item) => `${item.name}${item.reaction ? `: ${item.reaction}` : ''}`), patientSummary.allergies_summary].filter(Boolean).join('; ') || 'No allergies recorded.'}</p></section><section className="rounded-lg border border-line p-3"><h3 className="font-extrabold">Medications</h3><p className="mt-2 text-ink/65">{[...patientSummary.medications.map((item) => `${item.name}${item.dosage ? ` ${item.dosage}` : ''}${item.frequency ? ` · ${item.frequency}` : ''}`), patientSummary.medications_summary].filter(Boolean).join('; ') || 'No medications recorded.'}</p></section><section className="rounded-lg border border-line p-3"><h3 className="font-extrabold">Conditions</h3><p className="mt-2 text-ink/65">{[...patientSummary.conditions.map((item) => `${item.name}${item.status ? ` (${item.status})` : ''}`), patientSummary.conditions_summary].filter(Boolean).join('; ') || 'No conditions recorded.'}</p></section><section className="rounded-lg border border-line p-3"><h3 className="font-extrabold">Previous records</h3>{patientRecords.length ? <div className="mt-2 grid gap-2">{patientRecords.map((record, index) => <p key={`${record.date}-${record.title}-${index}`}><b>{record.title}</b> · {record.date}{record.description ? ` — ${record.description}` : ''}</p>)}</div> : <p className="mt-2 text-ink/65">No previous records available.</p>}</section></div>}</Modal>}
